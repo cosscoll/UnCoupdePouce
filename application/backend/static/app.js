@@ -1141,8 +1141,10 @@ form.addEventListener('input',()=>queueDraftAutosave(d,true));form.addEventListe
 const foot=el('div',{class:'wizard-footer'},button(wizardStep===1?'Enregistrer mon brouillon':'← Précédent',async()=>{if(wizardStep>1){const saved=await action(saveDraft);if(saved){wizardStep--;wizard();focusPageHeading()}return}const r=await action(saveDraft,'Brouillon enregistré dans votre compte.');if(r){stopDraft();go('projects')}},'outline'),el('button',{class:'primary',type:'submit',text:wizardStep===3?'Publier ma demande →':'Continuer →'}));form.append(foot);form.addEventListener('submit',async e=>{e.preventDefault();if(wizardStep===1&&(!d.trades.length||d.title.trim().length<5||d.description.trim().length<20)){if(!d.trades.length){const picker=form.querySelector('.wizard-trade-picker');if(picker)picker.open=true}msg('Indiquez un titre, décrivez vos travaux et sélectionnez au moins un métier (ou « Je ne sais pas »).','error');return}const r=await action(async()=>{await saveDraft();if(wizardStep===3)return await api('/v4/drafts/'+d.id+'/publish',{method:'POST',body:{version:d.version}});return true});if(r){if(wizardStep===3){UCPAnalytics.track('project_published');stopDraft();await render();msg('Votre demande est publiée dans cet environnement de test.','success')}else{wizardStep++;UCPAnalytics.track('project_step_completed',{step:wizardStep-1});wizard();focusPageHeading()}}})}
 async function renderProfile(n){n.append(button('Poser une question à l’assistant',openGuidedHelp,'link'));n.append(heading('Votre savoir-faire, bien présenté.','Indiquez vos spécialités et vos communes pour recevoir les bonnes demandes.'));const {profile:p}=await api('/my-profile');const selected=p?[p.trade,...p.additional_trades]:[];const form=el('form',{},field('Votre commune principale','town','text',{value:p?.town||'Toulouse',maxlength:90}),field('Autres communes · séparées par des virgules','zones','text',{value:(p?.service_zones||[]).filter(x=>x!==p.town).join(', '),required:false,placeholder:'Blagnac, Colomiers, Balma'}),field('SIREN de test','siren','text',{value:p?.siren||'',maxlength:9,minlength:9,placeholder:'123456782'}),el('p',{class:'hint',text:'Le format du numéro est contrôlé. L’existence de l’entreprise et ses assurances ne sont pas vérifiées.'}),el('h3',{text:'Vos spécialités · 5 maximum'}),tradePicker(selected,v=>{selected.splice(0,selected.length,...v)},true),el('button',{type:'submit',class:'primary',text:'Enregistrer mon profil →'}));form.addEventListener('submit',async e=>{e.preventDefault();if(!selected.length||selected.length>5){msg('Choisissez entre un et cinq métiers.','error');return}const v=formValue(form);const r=await action(()=>api('/profile',{method:'POST',body:{trade:selected[0],additional_trades:selected.slice(1),town:v.town,siren:v.siren,service_zones:v.zones.split(',').map(s=>s.trim()).filter(Boolean)}}),'Profil enregistré. Il doit être examiné par l’administrateur.');if(r)render()});n.append(el('div',{class:'status-note',text:p?(p.approved?'Profil autorisé pour les tests. Aucune certification réelle.':'Profil en attente de revue.'):'Complétez votre profil pour participer aux tests.'}),el('section',{class:'panel'},form));if(p)await renderShowcaseManagement(n)}
 async function renderApplications(n){
+ const epoch=renderEpoch;
  n.append(heading('Vos candidatures.','Suivez vos réponses et les possibilités d’échange pour chaque projet.'));
  const items=(await api('/my-applications')).items;
+ if(epoch!==renderEpoch)return;
  if(!items.length){n.append(empty('Tout commence par un projet.','Parcourez les demandes qui correspondent à vos métiers.','Trouver un projet',()=>go('projects')));return}
  const count=fn=>items.filter(fn).length;
  const filter=field('Afficher les candidatures','application_status','select',{required:false,options:{all:'Toutes',pending:'En attente',accepted:'Sélectionnées · projet non clôturé',rejected:'Non retenues',withdrawn:'Retirées',closed:'Projets terminés',cancelled:'Projets annulés',suspended:'Projets suspendus'}});
@@ -1161,14 +1163,28 @@ async function renderApplications(n){
    el('strong',{text:value}),el('span',{text:label}));
   quickControls.push([status,control]);quick.append(control);
  }
- const list=el('div',{'aria-live':'polite'});n.append(quick,filter,list);
+ const search=field('Rechercher dans mes candidatures','application_search','search',{required:false,placeholder:'Chantier, ville, métier ou artisan'});
+ const input=search.querySelector('input');
+ const result=el('p',{class:'hint'});
+ const list=el('div');
+ const reset=button('Effacer les filtres',()=>{
+  input.value='';filter.querySelector('select').value='all';draw();input.focus();
+ },'outline');
+ n.append(quick,el('div',{class:'row'},search,filter,reset),el('div',{'aria-live':'polite','aria-atomic':'false','aria-relevant':'text'},result,list));
  const explanations={not_selected:'La messagerie s’ouvre après sélection et selon les droits de test actifs.',closed:'Projet clôturé : les échanges sont fermés.',project_suspended:'Le demandeur a suspendu le projet. Les échanges sont interrompus jusqu’à sa reprise.',unavailable:'L’accès aux échanges est actuellement suspendu. Consultez votre profil ou contactez l’assistance.',linked_inactive:'Le profil lié est inactif. Consultez Mon entreprise.',test_access_required:'Candidature sélectionnée. L’accès messagerie de test doit être activé par l’administrateur.',available:'Vous pouvez échanger avec le demandeur.'};
  function draw(){
   clear(list);const value=filter.querySelector('select').value;
   for(const [status,control] of quickControls)control.setAttribute('aria-pressed',String(status===value));
-  const visible=items.filter(a=>value==='all'||(value==='closed'&&a.project_status==='closed')||
+  const terms=normalize(input.value.trim()).split(/\s+/).filter(Boolean);
+  const byStatus=items.filter(a=>value==='all'||(value==='closed'&&a.project_status==='closed')||
    (value==='cancelled'&&a.project_cancelled)||(value==='suspended'&&a.project_suspended)||(a.status===value&&(!['pending','accepted'].includes(value)||a.project_status!=='closed')));
-  if(!visible.length){list.append(el('p',{class:'status-note',text:'Aucune candidature pour ce filtre.'}));return}
+  const visible=byStatus.filter(a=>{
+   const description=normalize([a.title,a.town,trades[a.trade]||a.trade,a.linked_artisan_alias].filter(Boolean).join(' '));
+   return terms.every(term=>description.includes(term));
+  });
+  reset.disabled=!input.value&&value==='all';
+  result.textContent=visible.length===0?'Aucune candidature pour ce filtre.':visible.length===1?'1 candidature affichée.':visible.length+' candidatures affichées.';
+
   for(const a of visible){
    const state=a.conversation_state||(a.status==='accepted'?'unavailable':'not_selected');
    const card=panel(a.title);
@@ -1187,6 +1203,7 @@ async function renderApplications(n){
    list.append(card);
   }
  }
+ input.addEventListener('input',draw);
  filter.querySelector('select').addEventListener('change',draw);draw();
 }
 async function renderConversations(n,{conversationId}={}){
@@ -1824,3 +1841,4 @@ function openGuidedHelp(){if(guidedHelp)guidedHelp.open();else msg('L’assistan
 $('#chatbot-launcher').addEventListener('click',openGuidedHelp);
 window.addEventListener('beforeunload',e=>{if(draftUnsaved()){e.preventDefault();e.returnValue=''}});
 (async()=>{try{await loadCatalog();try{const me=await api('/session');appState.user=me;appState.csrf=me.csrf}catch{}await render()}catch(e){msg('Le serveur ne répond pas. Démarrez UCP puis rechargez cette page.','error')}})();
+

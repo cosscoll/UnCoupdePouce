@@ -2551,3 +2551,31 @@ test('F35: comparisons keep each candidate photo in the right authorized scope',
   assert.deepEqual(images,['/api/projects/5/applications/31/showcase/photos/101','/api/projects/5/applications/32/showcase/photos/202']);
  }finally{x.close()}
 });
+
+
+test('professionals can combine application search terms and status and reset both',async()=>{
+ const x=await boot({
+  '/api/session':{id:2,name:'Pro',role:'professional',csrf:'abc'},
+  '/api/my-applications':{items:[
+   {id:31,title:'Rénovation cuisine',town:'Toulouse',trade:'plomberie',linked_artisan_alias:'Élodie',status:'pending',project_status:'open'},
+   {id:32,title:'Peinture façade',town:'Blagnac',trade:'peinture',status:'accepted',project_status:'selected'}
+  ]}
+ },null,'http://localhost:8765/professionnel#applications');
+ try{
+  const d=x.w.document, search='[name=application_search]';
+  const ids=()=>Array.from(d.querySelectorAll('#view .panel'),card=>card.id);
+  assert.equal(ids().length,2);
+  input(x.w,search,'ELODIE toulouse renov plomberie');
+  assert.deepEqual(ids(),['application-31']);
+  const status=d.querySelector('[name=application_status]');
+  status.value='accepted';status.dispatchEvent(new x.w.Event('change'));
+  assert.equal(ids().length,0);
+  assert.match(d.querySelector('#view').textContent,/Aucune candidature pour ce filtre/);
+  const reset=Array.from(d.querySelectorAll('button')).find(b=>b.textContent==='Effacer les filtres');
+  reset.click();
+  assert.equal(ids().length,2);
+  assert.equal(status.value,'all');
+  assert.equal(d.activeElement,d.querySelector(search));
+  assert.equal(x.calls.filter(c=>c.url==='/api/my-applications').length,1);
+ }finally{x.close()}
+});
