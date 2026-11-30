@@ -74,10 +74,12 @@ async function go(v,options={}){
  if(!fromHistory)history.pushState({ucpView:v},'','#'+v);
  const token=renderEpoch+1;
  const conversationId=v==='conversations'?options.conversationId:null;
- await render({conversationId});
+ const applicationId=v==='applications'?options.applicationId:null;
+ await render({conversationId,applicationId});
  if(token===renderEpoch){
   const chatHeading=conversationId&&$('#view .chat h3');
-  if(chatHeading)chatHeading.focus();else focusPageHeading();
+  const application=applicationId&&document.getElementById('application-'+applicationId);
+  if(application)application.focus();else if(chatHeading)chatHeading.focus();else focusPageHeading();
  }
  return true;
 }
@@ -289,7 +291,7 @@ async function renderRequesterHome(n){
   }},
   {title:'Mes notifications',path:'/notifications?unread_only=true',view:'notifications',cta:'Voir mes notifications',draw(data,node){
    node.append(el('strong',{class:'overview-count',text:data.unread}),el('p',{class:'hint',text:'Notifications internes non lues.'}));
-   for(const item of data.items.slice(0,3))node.append(el('p',{text:item.message}));
+   for(const note of data.items.slice(0,3))node.append(el('div',{class:'item'},el('p',{text:note.message}),notificationShortcut(note)));
   }}
  ];
  await Promise.all(sections.map(async section=>{
@@ -442,7 +444,7 @@ async function renderProfessionalHome(n){
  });
  const notices=section('Notifications non lues','notifications',(data,node)=>{
   node.append(el('strong',{class:'overview-count',text:data.unread}));
-  for(const notice of data.items.filter(x=>!x.read_at).slice(0,3))node.append(el('p',{class:'small',text:notice.message}));
+  for(const notice of data.items.filter(x=>!x.read_at).slice(0,3))node.append(el('div',{class:'item'},el('p',{text:notice.message}),notificationShortcut(notice)));
  });
  async function load(target,path){
   try{
@@ -650,7 +652,7 @@ function renderSavedSearches(n,searchForm,load,valid){
  refresh();
 }
 const normalize=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
-async function projectDetail(p){if(acting)return;const epoch=++renderEpoch,actor=appState.user,sourceView=appState.view;await action(async()=>{const d=await api('/v4/projects/'+p.id);if(epoch!==renderEpoch||actor!==appState.user)return false;const n=el('div'),req=actor.role==='requester';n.append(button(sourceView==='professional-home'?'← Vue d’ensemble':sourceView==='favorites'?'← Mes favoris':actor.role==='professional'?'← Trouver des projets':'← Mes projets',()=>go(sourceView),'link'),heading(d.title,d.town+' · '+tradeNames(d)),projectBadge(d),intakeBadge(d),el('section',{class:'panel'},el('h3',{text:'Le projet en quelques mots'}),el('p',{text:d.description}),el('p',{class:'small muted',text:'Début souhaité : '+({flexible:'flexible',month:'dans le mois',quarter:'dans les trois mois',urgent:'dès que possible'}[d.timing]||'flexible')})));n.append(el('p',{class:'hint',text:'Budget indicatif : '+budgetText(d)+'. Montant déclaré par le demandeur, sans valeur de devis ni paiement dans UCP.'}));if(Object.keys(dimensionPayload(d.dimensions)).length)n.append(el('section',{class:'panel project-measurements'},el('h3',{text:'Dimensions indicatives'}),el('p',{text:dimensionsText(d.dimensions)}),el('p',{class:'hint',text:'Mesures déclarées à titre indicatif, sans diagnostic ni validation technique.'})));if(d.photos.length)n.append(el('div',{class:'photos'},...d.photos.map(id=>el('a',{href:'/api/v4/photos/'+id,target:'_blank',rel:'noopener'},el('img',{src:'/api/v4/photos/'+id,alt:'Photo de test du projet',width:160,height:120})))));
+async function projectDetail(p,{candidateId}={}){if(acting)return;const epoch=++renderEpoch,actor=appState.user,sourceView=appState.view;const opened=await action(async()=>{const d=await api('/v4/projects/'+p.id);if(epoch!==renderEpoch||actor!==appState.user)return false;const n=el('div'),req=actor.role==='requester';n.append(button(sourceView==='notifications'?'← Mes notifications':sourceView==='requester-home'?'← Mon accueil':sourceView==='professional-home'?'← Vue d’ensemble':sourceView==='favorites'?'← Mes favoris':actor.role==='professional'?'← Trouver des projets':'← Mes projets',()=>go(sourceView),'link'),heading(d.title,d.town+' · '+tradeNames(d)),projectBadge(d),intakeBadge(d),el('section',{class:'panel'},el('h3',{text:'Le projet en quelques mots'}),el('p',{text:d.description}),el('p',{class:'small muted',text:'Début souhaité : '+({flexible:'flexible',month:'dans le mois',quarter:'dans les trois mois',urgent:'dès que possible'}[d.timing]||'flexible')})));n.append(el('p',{class:'hint',text:'Budget indicatif : '+budgetText(d)+'. Montant déclaré par le demandeur, sans valeur de devis ni paiement dans UCP.'}));if(Object.keys(dimensionPayload(d.dimensions)).length)n.append(el('section',{class:'panel project-measurements'},el('h3',{text:'Dimensions indicatives'}),el('p',{text:dimensionsText(d.dimensions)}),el('p',{class:'hint',text:'Mesures déclarées à titre indicatif, sans diagnostic ni validation technique.'})));if(d.photos.length)n.append(el('div',{class:'photos'},...d.photos.map(id=>el('a',{href:'/api/v4/photos/'+id,target:'_blank',rel:'noopener'},el('img',{src:'/api/v4/photos/'+id,alt:'Photo de test du projet',width:160,height:120})))));
 if(req){
  const apps=(await api('/projects/'+p.id+'/applications')).items;
  const box=panel('Les professionnels intéressés','Comparez les profils déclarés avant de choisir. Une candidature ne constitue pas un devis. Dans cette préproduction, le chat nécessite une sélection et des droits de test actifs.');
@@ -691,7 +693,15 @@ if(req){
 }
 n.append(button('Signaler un problème',()=>report('project',p.id),'link'));
 if(epoch!==renderEpoch||actor!==appState.user)return false;
-$('#view').replaceChildren(...n.childNodes);focusPageHeading();UCPAnalytics.track('project_viewed');return true})}
+$('#view').replaceChildren(...n.childNodes);
+const candidate=req&&candidateId&&document.getElementById('candidate-'+candidateId);
+if(candidate){
+ candidate.prepend(el('span',{class:'chip violet',text:'Candidature liée à la notification'}));
+ candidate.focus();
+}else focusPageHeading();
+UCPAnalytics.track('project_viewed');return true});
+if(!opened&&epoch===renderEpoch&&actor===appState.user)await render();
+}
 
 async function renderProjectFeedback(holder,project){
  const section=el('section',{class:'panel project-feedback'});
@@ -944,7 +954,7 @@ function renderCandidateCards(box,apps,projectId,suspended,canOpenExchange){
   for(const a of apps){
     const specialties=(a.trades||[a.trade]).map(t=>trades[t]||t).filter(Boolean).join(' · ')||'Métiers à préciser';
     const zones=(a.service_zones||[a.town]).filter(Boolean).slice(0,4).join(' · ')||'Zones non renseignées';
-    const item=el('article',{class:'item candidate-card'},
+    const item=el('article',{class:'item candidate-card',id:'candidate-'+a.id,tabindex:'-1'},
      el('div',{class:'candidate-card-intro'},
       el('div',{class:'candidate-card-avatar','aria-hidden':'true'},icon('profile')),
       el('div',{class:'candidate-card-heading'},el('h4',{text:a.professional_name}),
@@ -1140,11 +1150,12 @@ if(wizardStep===3){const rev=el('div',{class:'review'},el('h3',{text:d.title}),e
 form.addEventListener('input',()=>queueDraftAutosave(d,true));form.addEventListener('change',()=>queueDraftAutosave(d,true));
 const foot=el('div',{class:'wizard-footer'},button(wizardStep===1?'Enregistrer mon brouillon':'← Précédent',async()=>{if(wizardStep>1){const saved=await action(saveDraft);if(saved){wizardStep--;wizard();focusPageHeading()}return}const r=await action(saveDraft,'Brouillon enregistré dans votre compte.');if(r){stopDraft();go('projects')}},'outline'),el('button',{class:'primary',type:'submit',text:wizardStep===3?'Publier ma demande →':'Continuer →'}));form.append(foot);form.addEventListener('submit',async e=>{e.preventDefault();if(wizardStep===1&&(!d.trades.length||d.title.trim().length<5||d.description.trim().length<20)){if(!d.trades.length){const picker=form.querySelector('.wizard-trade-picker');if(picker)picker.open=true}msg('Indiquez un titre, décrivez vos travaux et sélectionnez au moins un métier (ou « Je ne sais pas »).','error');return}const r=await action(async()=>{await saveDraft();if(wizardStep===3)return await api('/v4/drafts/'+d.id+'/publish',{method:'POST',body:{version:d.version}});return true});if(r){if(wizardStep===3){UCPAnalytics.track('project_published');stopDraft();await render();msg('Votre demande est publiée dans cet environnement de test.','success')}else{wizardStep++;UCPAnalytics.track('project_step_completed',{step:wizardStep-1});wizard();focusPageHeading()}}})}
 async function renderProfile(n){n.append(button('Poser une question à l’assistant',openGuidedHelp,'link'));n.append(heading('Votre savoir-faire, bien présenté.','Indiquez vos spécialités et vos communes pour recevoir les bonnes demandes.'));const {profile:p}=await api('/my-profile');const selected=p?[p.trade,...p.additional_trades]:[];const form=el('form',{},field('Votre commune principale','town','text',{value:p?.town||'Toulouse',maxlength:90}),field('Autres communes · séparées par des virgules','zones','text',{value:(p?.service_zones||[]).filter(x=>x!==p.town).join(', '),required:false,placeholder:'Blagnac, Colomiers, Balma'}),field('SIREN de test','siren','text',{value:p?.siren||'',maxlength:9,minlength:9,placeholder:'123456782'}),el('p',{class:'hint',text:'Le format du numéro est contrôlé. L’existence de l’entreprise et ses assurances ne sont pas vérifiées.'}),el('h3',{text:'Vos spécialités · 5 maximum'}),tradePicker(selected,v=>{selected.splice(0,selected.length,...v)},true),el('button',{type:'submit',class:'primary',text:'Enregistrer mon profil →'}));form.addEventListener('submit',async e=>{e.preventDefault();if(!selected.length||selected.length>5){msg('Choisissez entre un et cinq métiers.','error');return}const v=formValue(form);const r=await action(()=>api('/profile',{method:'POST',body:{trade:selected[0],additional_trades:selected.slice(1),town:v.town,siren:v.siren,service_zones:v.zones.split(',').map(s=>s.trim()).filter(Boolean)}}),'Profil enregistré. Il doit être examiné par l’administrateur.');if(r)render()});n.append(el('div',{class:'status-note',text:p?(p.approved?'Profil autorisé pour les tests. Aucune certification réelle.':'Profil en attente de revue.'):'Complétez votre profil pour participer aux tests.'}),el('section',{class:'panel'},form));if(p)await renderShowcaseManagement(n)}
-async function renderApplications(n){
+async function renderApplications(n,{applicationId}={}){
  const epoch=renderEpoch;
  n.append(heading('Vos candidatures.','Suivez vos réponses et les possibilités d’échange pour chaque projet.'));
  const items=(await api('/my-applications')).items;
  if(epoch!==renderEpoch)return;
+ if(applicationId&&!items.some(a=>a.id===applicationId))n.append(el('p',{class:'status-note',role:'status',text:'Cette candidature ne figure plus dans votre suivi.'}));
  if(!items.length){n.append(empty('Tout commence par un projet.','Parcourez les demandes qui correspondent à vos métiers.','Trouver un projet',()=>go('projects')));return}
  const count=fn=>items.filter(fn).length;
  const filter=field('Afficher les candidatures','application_status','select',{required:false,options:{all:'Toutes',pending:'En attente',accepted:'Sélectionnées · projet non clôturé',rejected:'Non retenues',withdrawn:'Retirées',closed:'Projets terminés',cancelled:'Projets annulés',suspended:'Projets suspendus'}});
@@ -1189,6 +1200,7 @@ async function renderApplications(n){
    const state=a.conversation_state||(a.status==='accepted'?'unavailable':'not_selected');
    const card=panel(a.title);
    card.id='application-'+a.id;card.tabIndex=-1;
+   if(a.id===applicationId)card.append(el('span',{class:'chip violet',text:'Candidature liée à la notification'}));
    card.append(el('p',{class:'muted',text:(trades[a.trade]||a.trade)+' · '+a.town}));
    if(!a.project_cancelled||a.status!=='rejected')card.append(badge(a.status));
    if(a.project_status==='closed')card.append(el('span',{class:'chip',text:a.project_cancelled?'Projet annulé':'Projet clôturé'}));
@@ -1460,6 +1472,21 @@ function notificationDestination(eventType,role){
  if(['account_suspended','account_restored'].includes(eventType))return {view:'personal-data',label:'Voir mon compte'};
  return null;
 }
+function notificationShortcut(note){
+ const actor=appState.user,epoch=renderEpoch;
+ const destination=notificationDestination(note.event_type,actor.role);
+ if(!destination)return null;
+ const positiveId=value=>Number.isSafeInteger(value)&&value>0?value:null;
+ const conversationId=note.event_type==='new_message'?positiveId(note.entity_id):null;
+ const projectId=destination.view==='projects'?positiveId(note.target_project_id):null;
+ const applicationId=destination.view==='applications'?positiveId(note.target_application_id):null;
+ const label=projectId?'Voir la candidature du projet':applicationId?'Voir cette candidature':conversationId?'Ouvrir la conversation':destination.label;
+ return button(label,()=>{
+  if(renderEpoch!==epoch||appState.user!==actor)return;
+  if(projectId)projectDetail({id:projectId},{candidateId:note.entity_id});
+  else go(destination.view,{conversationId,applicationId});
+ },'outline');
+}
 async function renderNotifications(n){
  const epoch=renderEpoch,actor=appState.user,valid=()=>epoch===renderEpoch;
  n.append(heading('Votre actualité UCP.','Retrouvez les candidatures, sélections, messages et réponses de l’assistance.'));
@@ -1475,11 +1502,8 @@ async function renderNotifications(n){
   if(readers.has(note.id))return;
   const flag=el('span',{class:'chip '+(!note.read_at?'violet':''),text:note.read_at?'Lue':'Non lue'});
   const card=el('article',{class:'item'},el('p',{text:note.message}),el('time',{class:'small muted',text:new Date(note.created_at).toLocaleString('fr-FR')}),flag);
-  const destination=notificationDestination(note.event_type,actor.role);
-  const conversationId=note.event_type==='new_message'&&Number.isSafeInteger(note.entity_id)&&note.entity_id>0?note.entity_id:null;
-  if(destination)card.append(button(conversationId?'Ouvrir la conversation':destination.label,()=>{
-   if(valid()&&appState.user===actor)go(destination.view,{conversationId});
-  },'outline'));
+  const shortcut=notificationShortcut(note);
+  if(shortcut)card.append(shortcut);
   let done=!!note.read_at;const read=button('Marquer comme lue',async()=>{
    if(done||!valid())return;
    const result=await action(()=>api('/notifications/'+note.id+'/read',{method:'POST'}));
@@ -1754,8 +1778,9 @@ $('#dialog').addEventListener('close',()=>{if($('#dialog').open)return;const pre
 $('#dialog-close').addEventListener('click',()=>$('#dialog').close());
 $('#release-notes').addEventListener('click',()=>{
  const details=el('div',{class:'release-notes-dialog'},
-  el('p',{text:'Mise à jour UX/UI du 6 novembre 2026. L’interface UCP conserve sa charte graphique ; voici les changements à retrouver dans votre espace.'}),
+  el('p',{text:'Mise à jour du 30 novembre 2026.'}),
   el('ul',{},
+   el('li',{text:'Depuis les notifications et les tableaux de bord, ouvrez la candidature concernée. Dans Mes candidatures, combinez un statut avec le nom du chantier, la ville, le métier ou le nom de l’artisan.'}),
    el('li',{text:'Accueil particulier : une prochaine étape adaptée à vos annonces, brouillons ou conversations. Les statistiques sont dans « Voir toute mon activité ».'}),
    el('li',{text:'Accueil professionnel : accès direct aux chantiers et à l’action prioritaire selon votre profil et vos candidatures.'}),
    el('li',{text:'Menu professionnel : quatre rubriques principales ; favoris, entreprise, compte et autres fonctions dans « Mon activité et réglages ».'}),
@@ -1784,7 +1809,7 @@ $('#release-notes').addEventListener('click',()=>{
    el('li',{text:'Mes projets : un tableau de suivi affiche vos brouillons et les annonces ouvertes, sélectionnées ou terminées avec des raccourcis qui appliquent les filtres correspondants.'}),
    el('li',{text:'Annonce de chantier : renseignez une surface, une longueur, une largeur ou une hauteur dans l’étape « Les détails ». Ces mesures facultatives sont enregistrées avec le brouillon, visibles dans le projet et modifiables avant sélection.'})
   ),
-  el('p',{class:'small muted',text:'Version 2026.11.06. Les modifications concernent les espaces connectés. Une partie des informations est accessible après ouverture des sections repliables.'})
+  el('p',{class:'small muted',text:'Version 2026.11.30. Les modifications concernent les espaces connectés. Une partie des informations est accessible après ouverture des sections repliables.'})
  );
  showDialog('Les nouveautés UX/UI d’UCP',details);
 });

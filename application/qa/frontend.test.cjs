@@ -2298,10 +2298,10 @@ test('beta feedback preserves form contents after a server error',async()=>{
  }finally{x.close()}
 });
 
-test('UX release: clearly labelled 2026-11-06 version and versioned static assets are present',async()=>{
+test('UX release: clearly labelled 2026-11-30 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
- assert.match(html,/Nouveau : accès direct à la conversation après sélection · 6 novembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-first-exchange-20261106'));
+ assert.match(html,/Accès direct aux candidatures depuis les notifications · 30 novembre 2026/);
+ assert.ok(html.includes('/assets/app.js?v=ucp-notifications-20261130'));
  for(const name of ['style.css','analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
  }
@@ -2321,7 +2321,7 @@ test('UX release: clearly labelled 2026-11-06 version and versioned static asset
   assert.match(x.w.document.querySelector('#dialog').textContent,/toucher extérieur/);
   assert.match(x.w.document.querySelector('#dialog').textContent,/681 à 960 pixels/);
   assert.match(x.w.document.querySelector('#dialog').textContent,/Bêta privée : un guide de parcours/);
-  assert.match(x.w.document.querySelector('#dialog').textContent,/2026\.11\.06/);
+  assert.match(x.w.document.querySelector('#dialog').textContent,/2026\.11\.30/);
  }finally{x.close()}
 });
 
@@ -2577,5 +2577,54 @@ test('professionals can combine application search terms and status and reset bo
   assert.equal(status.value,'all');
   assert.equal(d.activeElement,d.querySelector(search));
   assert.equal(x.calls.filter(c=>c.url==='/api/my-applications').length,1);
+ }finally{x.close()}
+});
+
+test('professional notice focuses the resolved application even when its project has a different ID',async()=>{
+ const x=await boot({
+  '/api/session':{id:2,name:'Pro',role:'professional',csrf:'abc'},
+  '/api/notifications':{unread:1,items:[{id:9,event_type:'project_closed',entity_id:82,target_application_id:73,message:'Projet terminé',created_at:'2026-11-30'}]},
+  '/api/my-applications':{items:[82,73].map(id=>({id,title:'Chantier '+id,town:'Toulouse',trade:'plomberie',status:'accepted',project_status:'closed'}))}
+ },null,'http://localhost:8765/professionnel#notifications');
+ try{
+  savedButton(x.w,'Voir cette candidature','#view').click();await tick();
+  assert.equal(x.w.document.activeElement.id,'application-73');
+  assert.match(x.w.document.activeElement.textContent,/liée à la notification/);
+  assert.doesNotMatch(x.w.document.querySelector('#application-82').textContent,/liée à la notification/);
+ }finally{x.close()}
+});
+
+test('requester can open the notified candidate and return to notifications',async()=>{
+ const x=await boot({
+  '/api/notifications':{unread:1,items:[{id:9,event_type:'new_application',entity_id:17,target_project_id:42,message:'Nouvelle candidature',created_at:'2026-11-30'}]},
+  '/api/v4/projects/42':{id:42,title:'Cuisine',town:'Toulouse',trade:'plomberie',photos:[],status:'open'},
+  '/api/projects/42/applications':{items:[16,17].map(id=>({id,professional_name:'Artisan '+id,status:'pending'}))}
+ },null,'http://localhost:8765/#notifications');
+ try{
+  savedButton(x.w,'Voir la candidature du projet','#view').click();await tick();
+  assert.equal(x.w.document.activeElement.id,'candidate-17');
+  assert.match(x.w.document.activeElement.textContent,/Artisan 17/);
+  savedButton(x.w,'← Mes notifications','#view').click();await tick();
+  assert.ok(savedButton(x.w,'Voir la candidature du projet','#view'));
+  assert.equal(x.calls.filter(c=>c.method==='POST').length,0);
+ }finally{x.close()}
+});
+
+test('a requester can retry a failed candidate shortcut from the dashboard',async()=>{
+ let tries=0;
+ const notice={id:9,event_type:'new_application',entity_id:17,target_project_id:42,message:'Candidature reçue',created_at:'2026-11-30'};
+ const x=await boot({
+  '/api/notifications?unread_only=true':{items:[notice],unread:1},
+  '/api/conversations':{items:[]},
+  '/api/v4/projects/42':()=>++tries===1?{status:503,data:{detail:'Indisponible'}}:{id:42,title:'Cuisine',town:'Toulouse',trade:'plomberie',photos:[],status:'open'},
+  '/api/projects/42/applications':{items:[{id:17,professional_name:'Artisan 17',status:'pending'}]}
+ },null,'http://localhost:8765/#requester-home');
+ try{
+  savedButton(x.w,'Voir la candidature du projet','#view').click();await tick();
+  assert.equal(tries,1);
+  savedButton(x.w,'Voir la candidature du projet','#view').click();await tick();
+  assert.equal(x.w.document.activeElement.id,'candidate-17');
+  savedButton(x.w,'← Mon accueil','#view').click();await tick();
+  assert.ok(savedButton(x.w,'Voir la candidature du projet','#view'));
  }finally{x.close()}
 });

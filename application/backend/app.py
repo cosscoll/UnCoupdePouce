@@ -325,7 +325,25 @@ def list_notifications(user=Depends(get_user),before_id:Annotated[int|None,Query
         where='recipient_id=?';params=[user['id']]
         if before_id is not None:where+=' AND id<?';params.append(before_id)
         if unread_only:where+=' AND read_at IS NULL'
-        records=c.execute('SELECT id,event_type,entity_id,created_at,read_at FROM notifications WHERE '+where+' ORDER BY id DESC LIMIT 51',tuple(params)).fetchall()
+        # Some historical events store a project ID, others an application ID.
+        # Resolve against the recipient's own records before offering a shortcut.
+        target = "NULL AS target_application_id, NULL AS target_project_id"
+        if user['role']=='requester':
+            target = """NULL AS target_application_id,
+                CASE WHEN n.event_type IN ('new_application','application_withdrawn') THEN
+                    (SELECT p.id FROM applications a JOIN projects p ON p.id=a.project_id
+                     WHERE a.id=n.entity_id AND p.requester_id=n.recipient_id)
+                END AS target_project_id"""
+        elif user['role']=='professional':
+            target = """CASE
+                WHEN n.event_type IN ('project_closed','project_intake_paused','project_intake_resumed') THEN
+                    (SELECT a.id FROM applications a WHERE a.project_id=n.entity_id AND a.professional_id=n.recipient_id)
+                WHEN n.event_type IN ('application_accepted','application_rejected','project_updated',
+                                      'project_cancelled','project_suspended','project_resumed') THEN
+                    (SELECT a.id FROM applications a WHERE a.id=n.entity_id AND a.professional_id=n.recipient_id)
+                END AS target_application_id, NULL AS target_project_id"""
+        records=c.execute('SELECT id,event_type,entity_id,created_at,read_at,'+target+
+                          ' FROM notifications n WHERE '+where+' ORDER BY id DESC LIMIT 51',tuple(params)).fetchall()
         unread=c.execute('SELECT COUNT(*) FROM notifications WHERE recipient_id=? AND read_at IS NULL',(user['id'],)).fetchone()[0]
     page=records[:50]
     return {'unread':unread,'items':[dict(r)|{'message':NOTIFICATION_TYPES[r['event_type']]} for r in page],

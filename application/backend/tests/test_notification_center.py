@@ -57,3 +57,26 @@ def test_new_notifications_do_not_disrupt_an_existing_unread_history_cursor(setu
     assert len(older['items'])==3 and older['unread']==54
     assert new not in {n['id'] for n in first['items']+older['items']}
     assert v['requester'].get('/api/notifications?unread_only=true').json()['items'][0]['id']==new
+
+
+def test_notification_targets_follow_the_event_type_and_record_owner(setup):
+    from test_lab_api import approve, project
+    v=setup
+    project(v)  # Keep project and application IDs distinct.
+    job=project(v)
+    approve(v)
+    response=v['call'](v['pro'],v['pcsrf'],'post',f'/api/projects/{job}/apply')
+    assert response.status_code==201
+    aid=v['pro'].get('/api/my-applications').json()['items'][0]['id']
+    assert job!=aid
+    notice=v['requester'].get('/api/notifications').json()['items'][0]
+    assert notice['target_project_id']==job and notice['entity_id']==aid
+    with v['mod'].connect() as db:
+        for event,entity in [('project_closed',job),('project_updated',aid),('project_updated',job)]:
+            v['mod'].queue_notice(db,v['pid'],event,entity)
+        v['mod'].queue_notice(db,v['oid'],'new_application',aid)
+        v['mod'].queue_notice(db,v['iid'],'project_closed',job)
+    notices=v['pro'].get('/api/notifications').json()['items']
+    assert [n['target_application_id'] for n in notices[:3]]==[None,aid,aid]
+    assert v['other'].get('/api/notifications').json()['items'][0]['target_project_id'] is None
+    assert v['intruder'].get('/api/notifications').json()['items'][0]['target_application_id'] is None
