@@ -2300,8 +2300,8 @@ test('beta feedback preserves form contents after a server error',async()=>{
 
 test('UX release: clearly labelled 2026-11-30 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
- assert.match(html,/Recherche et suivi des candidatures artisans · 30 novembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-suivi-artisan-20261130'));
+ assert.match(html,/Suivi des candidatures par artisan · 30 novembre 2026/);
+ assert.ok(html.includes('/assets/app.js?v=ucp-equipe-20261130'));
  for(const name of ['style.css','analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
  }
@@ -2741,5 +2741,39 @@ test('application tracking opens current listing details and returns focus to th
   savedButton(x.w,'← Mes candidatures','#view').click();await tick();
   assert.equal(x.w.document.activeElement.id,'application-17');
   assert.equal(x.calls.filter(c=>c.method==='POST').length,0);
+ }finally{x.close()}
+});
+
+test('enterprise member link and status filters distinguish two identical artisan aliases',async()=>{
+ const members=[8,9].map(id=>({...enterpriseEffectsData.members[0],id,application_count:1,pending_count:1,selected_count:0}));
+ const items=[8,9,null].map((id,i)=>({id:i+1,title:'Chantier '+i,trade:'plomberie',town:'Toulouse',status:'pending',project_status:'open',linked_profile_id:id,linked_artisan_alias:id?'Equipe plomberie':null}));
+ const x=await boot({'/api/session':savedProSession,'/api/enterprise':{...enterpriseEffectsData,members},'/api/my-applications':{items}});
+ try{
+  await x.w.go('enterprise');
+  const d=x.w.document;
+  [...d.querySelectorAll('#view button')].filter(b=>b.textContent==='Voir ses candidatures')[1].click();await tick();
+  const selection=d.querySelector('[name=application_member]');
+  assert.equal(selection.value,'9');
+  const cards=()=>[...d.querySelectorAll('#view section[id^=application-]')].map(c=>c.id);
+  assert.deepEqual(cards(),['application-2']);
+  assert.equal(d.querySelector('.application-filter-card strong').textContent,'1');
+  selection.value='individual';selection.dispatchEvent(new x.w.Event('change'));
+  assert.deepEqual(cards(),['application-3']);
+  savedButton(x.w,'Effacer les filtres','#view').click();
+  assert.equal(cards().length,3);
+ }finally{x.close()}
+});
+
+test('enterprise profile creation submits the chosen trade code from the catalogue',async()=>{
+ let posted;
+ const x=await boot({'/api/session':savedProSession,'/api/enterprise':enterpriseEffectsData,'POST /api/enterprise/artisans':call=>{posted=call.body;return {id:7}}});
+ try{
+  await x.w.go('enterprise');
+  const f=x.w.document.querySelector('[name=alias]').closest('form');
+  f.querySelector('[name=alias]').value='Equipe plomberie';
+  f.querySelector('[name=zones]').value='Toulouse, Blagnac';
+  f.querySelector('input[type=checkbox][value=plomberie]').click();
+  f.dispatchEvent(new x.w.Event('submit',{bubbles:true,cancelable:true}));await tick();
+  assert.deepEqual(posted,{alias:'Equipe plomberie',trades:['plomberie'],zones:['Toulouse','Blagnac']});
  }finally{x.close()}
 });

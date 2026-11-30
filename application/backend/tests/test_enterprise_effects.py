@@ -19,8 +19,14 @@ def exercise_enterprise_effects(mod,owner,requester,other,select):
     assert select(accepted).status_code==200;assert select(closed).status_code==200
     assert requester.post(f'/api/projects/{closed_pid}/close').status_code==200
     path=f'/api/enterprise/artisans/{lid}/set-active'
+    def counts():
+        member=owner.get('/api/enterprise').json()['members'][0]
+        return (member['application_count'],member['pending_count'],member['selected_count'])
+    assert counts()==(3,1,1)
+    assert {a['linked_profile_id'] for a in owner.get('/api/my-applications').json()['items']}=={lid}
     before=len(requester.get('/api/notifications').json()['items'])
     assert owner.post(path,json={'active':False}).status_code==200
+    assert counts()==(3,0,1)
     p=requester.get(f'/api/projects/{pending_pid}/applications').json()['items'][0]
     assert p['status']=='withdrawn'
     assert requester.get(f'/api/projects/{accepted_pid}/applications').json()['items'][0]['status']=='accepted'

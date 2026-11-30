@@ -76,7 +76,7 @@ async function go(v,options={}){
  const token=renderEpoch+1;
  const conversationId=v==='conversations'?options.conversationId:null;
  const applicationId=v==='applications'?options.applicationId:null;
- await render({conversationId,applicationId,fromNotice:options.fromNotice===true});
+ await render({conversationId,applicationId,memberId:options.memberId,fromNotice:options.fromNotice===true});
  if(token===renderEpoch){
   const chatHeading=conversationId&&$('#view .chat h3');
   const application=applicationId&&document.getElementById('application-'+applicationId);
@@ -1129,7 +1129,7 @@ function editProject(d){
  });
 }
 function startWizard(d=null){clearTimeout(draftSaveTimer);currentDraft=d?structuredClone(d):{title:'',description:'',town:'Toulouse',trades:[],timing:'flexible',budget_min:null,budget_max:null,dimensions:{},version:0,photos:[]};currentDraft.dimensions=dimensionPayload(currentDraft.dimensions);wizardStep=1;draftState(currentDraft);UCPAnalytics.track('project_started',{step:1});wizard();document.title='Décrire mon projet · Un Coup de Pouce';focusPageHeading()}
-function tradePicker(selected,onChange,professional=false){const wrapper=el('div'),search=el('input',{type:'search',placeholder:'Ex. fuite, électricité, toiture…','aria-label':'Rechercher un métier'}),chosen=el('div',{class:'selected-trades'}),list=el('div',{class:'category-browser'});function draw(){clear(chosen);clear(list);for(const id of selected)chosen.append(button((trades[id]||id)+' ×',()=>{selected.splice(selected.indexOf(id),1);onChange([...selected]);draw()}));const q=normalize(search.value);const filtered=catalog.filter(t=>(!professional||t.id!=='inconnu')&&normalize([t.label,t.group,...t.synonyms].join(' ')).includes(q));for(const group of [...new Set(filtered.map(t=>t.group))]){const details=el('details',{},el('summary',{text:group}));details.open=!!q;const items=el('div',{class:'category-items'});for(const t of filtered.filter(t=>t.group===group)){const input=el('input',{type:'checkbox',value:t.id,checked:selected.includes(t.id),onChange:e=>{if(e.target.checked){if(selected.length>=12){e.target.checked=false;msg('Vous pouvez choisir jusqu’à 12 métiers.','error');return}if(t.id==='inconnu')selected.splice(0);else if(selected.includes('inconnu'))selected.splice(selected.indexOf('inconnu'),1);selected.push(t.id)}else selected.splice(selected.indexOf(t.id),1);onChange([...selected]);draw();const active=[...list.querySelectorAll('input')].find(x=>x.value===t.id);if(active){active.closest('details').open=true;active.focus()}}});items.append(el('label',{},input,t.label))}details.append(items);list.append(details)}if(!filtered.length)list.append(el('p',{class:'status-note',text:'Aucun métier trouvé. Choisissez « Je ne sais pas quel professionnel contacter ».'}))}search.addEventListener('input',draw);wrapper.append(search,chosen,list);draw();return wrapper}
+function tradePicker(selected,onChange,professional=false){const wrapper=el('div'),search=el('input',{type:'search',placeholder:'Ex. fuite, électricité, toiture…','aria-label':'Rechercher un métier'}),chosen=el('div',{class:'selected-trades'}),list=el('div',{class:'category-browser'});function draw(){clear(chosen);clear(list);for(const id of selected)chosen.append(button((trades[id]||id)+' ×',()=>{selected.splice(selected.indexOf(id),1);onChange([...selected]);draw()}));const q=normalize(search.value);const filtered=catalog.filter(t=>(!professional||t.id!=='inconnu')&&normalize([t.label,t.group,...t.synonyms].join(' ')).includes(q));for(const group of [...new Set(filtered.map(t=>t.group))]){const details=el('details',{},el('summary',{text:group}));details.open=!!q;const items=el('div',{class:'category-items'});for(const t of filtered.filter(t=>t.group===group)){const input=el('input',{type:'checkbox',value:t.id,checked:selected.includes(t.id),onChange:e=>{if(e.target.checked){if(selected.length>=(professional?5:12)){e.target.checked=false;msg('Vous pouvez choisir jusqu’à '+(professional?5:12)+' métiers.','error');return}if(t.id==='inconnu')selected.splice(0);else if(selected.includes('inconnu'))selected.splice(selected.indexOf('inconnu'),1);selected.push(t.id)}else selected.splice(selected.indexOf(t.id),1);onChange([...selected]);draw();const active=[...list.querySelectorAll('input')].find(x=>x.value===t.id);if(active){active.closest('details').open=true;active.focus()}}});items.append(el('label',{},input,t.label))}details.append(items);list.append(details)}if(!filtered.length)list.append(el('p',{class:'status-note',text:professional?'Aucun métier trouvé. Essayez une spécialité ou un autre mot.':'Aucun métier trouvé. Choisissez « Je ne sais pas quel professionnel contacter ».'}))}search.addEventListener('input',draw);wrapper.append(search,chosen,list);draw();return wrapper}
 function draftContent(d){return {title:d.title,description:d.description,town:d.town,trades:[...d.trades],timing:d.timing,budget_min:d.budget_min??null,budget_max:d.budget_max??null,dimensions:dimensionPayload(d.dimensions)}}
 function draftFingerprint(d){return JSON.stringify(draftContent(d))}
 function draftState(d){
@@ -1209,28 +1209,34 @@ if(wizardStep===3){const rev=el('div',{class:'review'},el('h3',{text:d.title}),e
 form.addEventListener('input',()=>queueDraftAutosave(d,true));form.addEventListener('change',()=>queueDraftAutosave(d,true));
 const foot=el('div',{class:'wizard-footer'},button(wizardStep===1?'Enregistrer mon brouillon':'← Précédent',async()=>{if(wizardStep>1){const saved=await action(saveDraft);if(saved){wizardStep--;wizard();focusPageHeading()}return}const r=await action(saveDraft,'Brouillon enregistré dans votre compte.');if(r){stopDraft();go('projects')}},'outline'),el('button',{class:'primary',type:'submit',text:wizardStep===3?'Publier ma demande →':'Continuer →'}));form.append(foot);form.addEventListener('submit',async e=>{e.preventDefault();if(wizardStep===1&&(!d.trades.length||d.title.trim().length<5||d.description.trim().length<20)){if(!d.trades.length){const picker=form.querySelector('.wizard-trade-picker');if(picker)picker.open=true}msg('Indiquez un titre, décrivez vos travaux et sélectionnez au moins un métier (ou « Je ne sais pas »).','error');return}const r=await action(async()=>{await saveDraft();if(wizardStep===3)return await api('/v4/drafts/'+d.id+'/publish',{method:'POST',body:{version:d.version}});return true});if(r){if(wizardStep===3){UCPAnalytics.track('project_published');stopDraft();await render();msg('Votre demande est publiée dans cet environnement de test.','success')}else{wizardStep++;UCPAnalytics.track('project_step_completed',{step:wizardStep-1});wizard();focusPageHeading()}}})}
 async function renderProfile(n){n.append(button('Poser une question à l’assistant',openGuidedHelp,'link'));n.append(heading('Votre savoir-faire, bien présenté.','Indiquez vos spécialités et vos communes pour recevoir les bonnes demandes.'));const {profile:p}=await api('/my-profile');const selected=p?[p.trade,...p.additional_trades]:[];const form=el('form',{},field('Votre commune principale','town','text',{value:p?.town||'Toulouse',maxlength:90}),field('Autres communes · séparées par des virgules','zones','text',{value:(p?.service_zones||[]).filter(x=>x!==p.town).join(', '),required:false,placeholder:'Blagnac, Colomiers, Balma'}),field('SIREN de test','siren','text',{value:p?.siren||'',maxlength:9,minlength:9,placeholder:'123456782'}),el('p',{class:'hint',text:'Le format du numéro est contrôlé. L’existence de l’entreprise et ses assurances ne sont pas vérifiées.'}),el('h3',{text:'Vos spécialités · 5 maximum'}),tradePicker(selected,v=>{selected.splice(0,selected.length,...v)},true),el('button',{type:'submit',class:'primary',text:'Enregistrer mon profil →'}));form.addEventListener('submit',async e=>{e.preventDefault();if(!selected.length||selected.length>5){msg('Choisissez entre un et cinq métiers.','error');return}const v=formValue(form);const r=await action(()=>api('/profile',{method:'POST',body:{trade:selected[0],additional_trades:selected.slice(1),town:v.town,siren:v.siren,service_zones:v.zones.split(',').map(s=>s.trim()).filter(Boolean)}}),'Profil enregistré. Il doit être examiné par l’administrateur.');if(r)render()});n.append(el('div',{class:'status-note',text:p?(p.approved?'Profil autorisé pour les tests. Aucune certification réelle.':'Profil en attente de revue.'):'Complétez votre profil pour participer aux tests.'}),el('section',{class:'panel'},form));if(p)await renderShowcaseManagement(n)}
-async function renderApplications(n,{applicationId,fromNotice}={}){
+async function renderApplications(n,{applicationId,memberId,fromNotice}={}){
  const epoch=renderEpoch;
  n.append(heading('Vos candidatures.','Suivez vos réponses et les possibilités d’échange pour chaque projet.'));
  const items=(await api('/my-applications')).items;
  if(epoch!==renderEpoch)return;
  if(applicationId&&!items.some(a=>a.id===applicationId))n.append(el('p',{class:'status-note',role:'status',text:'Cette candidature ne figure plus dans votre suivi.'}));
+ if(memberId&&!items.some(a=>a.linked_profile_id===memberId)){n.append(empty('Aucune candidature pour ce profil.','Vous pouvez retrouver les profils depuis votre espace entreprise.','Voir mon entreprise',()=>go('enterprise')));return}
  if(!items.length){n.append(empty('Tout commence par un projet.','Parcourez les demandes qui correspondent à vos métiers.','Trouver un projet',()=>go('projects')));return}
- const count=fn=>items.filter(fn).length;
+ const memberOptions=new Map();
+ for(const item of items){
+  if(item.linked_profile_id)memberOptions.set(String(item.linked_profile_id),(item.linked_artisan_alias||'Artisan')+' · profil n°'+item.linked_profile_id);
+ }
+ const member=field('Profil de candidature','application_member','select',{required:false,options:{all:'Tous les profils',individual:'Profil individuel',...Object.fromEntries(memberOptions)}});
+ const memberSelect=member.querySelector('select');
+ memberSelect.value=memberOptions.has(String(memberId))?String(memberId):'all';
  const filter=field('Afficher les candidatures','application_status','select',{required:false,options:{all:'Toutes',pending:'En attente',accepted:'Sélectionnées · projet non clôturé',rejected:'Non retenues',withdrawn:'Retirées',closed:'Projets terminés',cancelled:'Projets annulés',suspended:'Projets suspendus'}});
  const selectedFilter=['pending','accepted','closed'].includes(appState.applicationFilter)?appState.applicationFilter:'all';
  filter.querySelector('select').value=selectedFilter;
  const quick=el('section',{class:'stat-grid application-quick-filters',role:'group','aria-label':'Afficher les candidatures par statut'});
  const quickControls=[];
- for(const [status,label,value] of [
-  ['all','Toutes les candidatures',items.length],
-  ['pending','En attente',count(a=>a.status==='pending'&&a.project_status!=='closed')],
-  ['accepted','Sélectionnées',count(a=>a.status==='accepted'&&a.project_status!=='closed')],
-  ['closed','Projets terminés',count(a=>a.project_status==='closed')]
- ]){
+ const statFilters={
+  all:()=>true,pending:a=>a.status==='pending'&&a.project_status!=='closed',
+  accepted:a=>a.status==='accepted'&&a.project_status!=='closed',closed:a=>a.project_status==='closed'
+ };
+ for(const [status,label] of [['all','Toutes les candidatures'],['pending','En attente'],['accepted','Sélectionnées'],['closed','Projets terminés']]){
   const control=el('button',{class:'stat application-filter-card',type:'button','aria-pressed':'false',
    onClick:()=>{filter.querySelector('select').value=status;draw();}},
-   el('strong',{text:value}),el('span',{text:label}));
+   el('strong'),el('span',{text:label}));
   quickControls.push([status,control]);quick.append(control);
  }
  const search=field('Rechercher dans mes candidatures','application_search','search',{required:false,placeholder:'Chantier, ville, métier ou artisan'});
@@ -1238,21 +1244,25 @@ async function renderApplications(n,{applicationId,fromNotice}={}){
  const result=el('p',{class:'hint'});
  const list=el('div');
  const reset=button('Effacer les filtres',()=>{
-  input.value='';filter.querySelector('select').value='all';draw();input.focus();
+  input.value='';filter.querySelector('select').value='all';memberSelect.value='all';draw();input.focus();
  },'outline');
- n.append(quick,el('div',{class:'row'},search,filter,reset),el('div',{'aria-live':'polite','aria-atomic':'false','aria-relevant':'text'},result,list));
+ n.append(quick,el('div',{class:'row'},search,filter,memberOptions.size?member:null,reset),el('div',{'aria-live':'polite','aria-atomic':'false','aria-relevant':'text'},result,list));
  const explanations={not_selected:'La messagerie s’ouvre après sélection et selon les droits de test actifs.',closed:'Projet clôturé : les échanges sont fermés.',project_suspended:'Le demandeur a suspendu le projet. Les échanges sont interrompus jusqu’à sa reprise.',unavailable:'L’accès aux échanges est actuellement suspendu. Consultez votre profil ou contactez l’assistance.',linked_inactive:'Le profil lié est inactif. Consultez Mon entreprise.',test_access_required:'Candidature sélectionnée. L’accès messagerie de test doit être activé par l’administrateur.',available:'Vous pouvez échanger avec le demandeur.'};
  function draw(){
   clear(list);const value=filter.querySelector('select').value;
-  for(const [status,control] of quickControls)control.setAttribute('aria-pressed',String(status===value));
+  const profileItems=items.filter(a=>memberSelect.value==='all'||(a.linked_profile_id?String(a.linked_profile_id):'individual')===memberSelect.value);
+  for(const [status,control] of quickControls){
+   control.setAttribute('aria-pressed',String(status===value));
+   control.querySelector('strong').textContent=profileItems.filter(statFilters[status]).length;
+  }
   const terms=normalize(input.value.trim()).split(/\s+/).filter(Boolean);
-  const byStatus=items.filter(a=>value==='all'||(value==='closed'&&a.project_status==='closed')||
+  const byStatus=profileItems.filter(a=>value==='all'||(value==='closed'&&a.project_status==='closed')||
    (value==='cancelled'&&a.project_cancelled)||(value==='suspended'&&a.project_suspended)||(a.status===value&&(!['pending','accepted'].includes(value)||a.project_status!=='closed')));
   const visible=byStatus.filter(a=>{
    const description=normalize([a.title,a.town,trades[a.trade]||a.trade,a.linked_artisan_alias].filter(Boolean).join(' '));
    return terms.every(term=>description.includes(term));
   });
-  reset.disabled=!input.value&&value==='all';
+  reset.disabled=!input.value&&value==='all'&&memberSelect.value==='all';
   result.textContent=visible.length===0?'Aucune candidature pour ce filtre.':visible.length===1?'1 candidature affichée.':visible.length+' candidatures affichées.';
 
   for(const a of visible){
@@ -1275,7 +1285,7 @@ async function renderApplications(n,{applicationId,fromNotice}={}){
    list.append(card);
   }
  }
- input.addEventListener('input',draw);
+ memberSelect.addEventListener('change',draw);input.addEventListener('input',draw);
  filter.querySelector('select').addEventListener('change',draw);draw();
 }
 async function renderConversations(n,{conversationId}={}){
@@ -1715,17 +1725,22 @@ async function renderEnterprise(target){
   }));
   target.append(overview);
   const formBox=panel('Ajouter un profil artisan fictif','Un profil lié représente une spécialité gérée par le compte Entreprise ; aucun login supplémentaire n’est créé.');
+  const specialties=[];
   const f=el('form');f.append(field('Alias du profil','alias','text',{minlength:3,placeholder:'Équipe menuiserie test'}),
-    field('Métiers (codes séparés par des virgules)','trades','text',{placeholder:'menuiserie, peinture'}),
+    el('fieldset',{},el('legend',{text:'Métiers exercés (1 à 5)'}),tradePicker(specialties,()=>{},true)),
     field('Communes (séparées par des virgules)','zones','text',{placeholder:'Toulouse, Blagnac'}),
     el('button',{type:'submit',class:'primary',text:'Ajouter un profil de test'}));
-  f.addEventListener('submit',async e=>{e.preventDefault();const v=formValue(f);const body={alias:v.alias,trades:v.trades.split(',').map(x=>x.trim()).filter(Boolean),zones:v.zones.split(',').map(x=>x.trim()).filter(Boolean)};const result=await action(()=>api('/enterprise/artisans',{method:'POST',body}),'Profil artisan fictif ajouté.');if(result)await render()});
+  f.addEventListener('submit',async e=>{e.preventDefault();const v=formValue(f);if(!specialties.length){msg('Choisissez au moins un métier pour ce profil.','error');f.querySelector('input[type=search]').focus();return}const body={alias:v.alias,trades:[...specialties],zones:v.zones.split(',').map(x=>x.trim()).filter(Boolean)};const result=await action(()=>api('/enterprise/artisans',{method:'POST',body}),'Profil artisan fictif ajouté.');if(result)await render()});
   formBox.append(f);target.append(formBox);
   const profiles=panel('Artisans liés à l’entreprise','Désactiver un profil retire ses candidatures en attente et bloque le chat de ses candidatures sélectionnées. Les participants concernés sont informés dans leurs notifications internes.');
   if(!data.members.length)profiles.append(el('p',{class:'empty',text:'Aucun profil artisan lié à ce compte de test.'}));
   for(const x of data.members){
     const line=el('div',{class:'item'},el('h4',{text:x.alias}),el('p',{text:x.trades.map(x=>trades[x]||x).join(' · ')+' — '+x.zones.join(', ')}),
       el('span',{class:'chip',text:x.is_active?'Actif — facturation fictive':'Inactif — non comptabilisé'}));
+    if(Number.isInteger(x.application_count)){
+     line.append(el('p',{class:'small',text:x.application_count+(x.application_count>1?' candidatures':' candidature')+' au total · '+x.pending_count+' en attente · '+x.selected_count+(x.selected_count>1?' sélections':' sélection')+' sur des projets en cours.'}));
+     if(x.application_count)line.append(button('Voir ses candidatures',()=>go('applications',{memberId:x.id})));
+    }
     line.append(button(x.is_active?'Désactiver ce profil':'Réactiver ce profil',()=>ask(
       x.is_active?'Désactiver ce profil lié ?':'Réactiver ce profil lié ?',
       x.is_active?'Les candidatures en attente de « '+x.alias+' » seront retirées. Les sélections restent dans le suivi, mais leurs messages deviennent inaccessibles tant que ce profil est inactif. Les participants concernés recevront une notification interne. Aucun prélèvement réel.':'Les candidatures retirées ne seront pas rétablies. Le chat sera de nouveau contrôlé selon toutes les autorisations ; la réactivation ne garantit pas son ouverture. Les participants concernés recevront une notification interne. Aucun prélèvement réel.',
@@ -1840,6 +1855,7 @@ $('#release-notes').addEventListener('click',()=>{
  const details=el('div',{class:'release-notes-dialog'},
   el('p',{text:'Mise à jour du 30 novembre 2026.'}),
   el('ul',{},
+   el('li',{text:'Entreprise : choisissez les métiers de vos artisans par leur nom et consultez les candidatures de chaque profil depuis Mon entreprise.'}),
    el('li',{text:'Professionnels : filtrez les chantiers selon vos candidatures, enregistrez ce critère et retrouvez votre candidature depuis les résultats ou vos favoris.'}),
    el('li',{text:'Après la clôture d’un projet avec un professionnel sélectionné, retrouvez le retour privé depuis votre accueil ou depuis Mes projets. Vous pouvez ensuite relire votre évaluation.'}),
    el('li',{text:'Sur votre accueil, retrouvez les candidatures à examiner et ouvrez le chantier concerné. Une notification de message peut aussi vous conduire directement au bon échange.'}),

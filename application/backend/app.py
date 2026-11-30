@@ -535,8 +535,14 @@ def my_enterprise(user=Depends(require('professional'))):
     with authenticated_db(user,write=False) as c:
         account=c.execute('SELECT id,label,manager_artisan_active FROM enterprise_accounts WHERE owner_id=?',(user['id'],)).fetchone()
         if not account:return {'enterprise':None,'members':[],'pricing':None}
-        items=c.execute('''SELECT id,alias,service_trades,service_areas,is_active FROM enterprise_artisans
-                           WHERE enterprise_id=? ORDER BY id''',(account['id'],)).fetchall()
+        items=c.execute('''SELECT e.id,e.alias,e.service_trades,e.service_areas,e.is_active,
+                   COUNT(a.id) AS application_count,
+                   COUNT(CASE WHEN a.status='pending' THEN 1 END) AS pending_count,
+                   COUNT(CASE WHEN a.status='accepted' AND p.status!='closed' THEN 1 END) AS selected_count
+                   FROM enterprise_artisans e
+                   LEFT JOIN applications a ON a.linked_profile_id=e.id AND a.professional_id=?
+                   LEFT JOIN projects p ON p.id=a.project_id
+                   WHERE e.enterprise_id=? GROUP BY e.id,e.alias,e.service_trades,e.service_areas,e.is_active ORDER BY e.id''',(user['id'],account['id'])).fetchall()
         manager=c.execute('SELECT approved FROM profiles WHERE user_id=?',(user['id'],)).fetchone()
     members=[]
     for r in items:
@@ -1124,7 +1130,7 @@ def reject_application(application_id:int,user=Depends(require('requester'))):
 @app.get('/api/my-applications')
 def my_applications(user=Depends(require('professional'))):
     with authenticated_db(user,write=False) as c:
-        rows=c.execute('''SELECT applications.id,applications.project_id,applications.status,applications.created_at AS submitted_at,
+        rows=c.execute('''SELECT applications.id,applications.project_id,applications.linked_profile_id,applications.status,applications.created_at AS submitted_at,
         projects.title,projects.trade,projects.town,projects.status AS project_status,projects.applications_paused AS project_paused,
         projects.cancelled AS project_cancelled,projects.suspended AS project_suspended,
         linked.alias AS linked_artisan_alias FROM applications JOIN projects ON projects.id=applications.project_id
