@@ -991,7 +991,7 @@ def project_profile_matches(project, profile, members):
     return matches
 
 
-def discover_projects(c,user):
+def discover_projects(c,user,*,only_applied=False):
     """Authorized project discovery, reused by lists and private favorites."""
     from project_search import decorate
     columns='''p.id,p.title,p.description,p.trade,p.town,p.status,p.trades_json,p.hidden,p.created_at,p.budget_min,p.budget_max,p.applications_paused,p.intake_version,p.cancelled,p.suspended,
@@ -1011,10 +1011,11 @@ def discover_projects(c,user):
         p=c.execute('SELECT * FROM profiles WHERE user_id=?',(user['id'],)).fetchone()
         discovery='profile_required' if not p else 'pending_review' if not p['approved'] else 'ready'
         # Authorization precedes all filters. No requester identity or outside counts.
+        ownership_filter=' AND own.id IS NOT NULL' if only_applied else ''
         possible=c.execute('SELECT '+columns+''', own.id AS own_id,own.status AS own_status
             FROM projects p JOIN users u ON u.id=p.requester_id
             LEFT JOIN applications own ON own.project_id=p.id AND own.professional_id=?
-            WHERE p.status=? AND p.hidden=0 AND p.suspended=0 AND p.applications_paused=0 AND u.suspended=0 ORDER BY p.id DESC''',(user['id'],'open')).fetchall() if p and p['approved'] else []
+            WHERE p.status=? AND p.hidden=0 AND p.suspended=0 AND p.applications_paused=0 AND u.suspended=0'''+ownership_filter+' ORDER BY p.id DESC',(user['id'],'open')).fetchall() if p and p['approved'] else []
         members = linked_application_profiles(c, user['id']) if possible else []
         rs=[]
         for pr in possible:
@@ -1123,12 +1124,16 @@ def reject_application(application_id:int,user=Depends(require('requester'))):
 @app.get('/api/my-applications')
 def my_applications(user=Depends(require('professional'))):
     with authenticated_db(user,write=False) as c:
-        rows=c.execute('''SELECT applications.id,applications.status,applications.created_at AS submitted_at,
+        rows=c.execute('''SELECT applications.id,applications.project_id,applications.status,applications.created_at AS submitted_at,
         projects.title,projects.trade,projects.town,projects.status AS project_status,projects.applications_paused AS project_paused,
         projects.cancelled AS project_cancelled,projects.suspended AS project_suspended,
         linked.alias AS linked_artisan_alias FROM applications JOIN projects ON projects.id=applications.project_id
         LEFT JOIN enterprise_artisans linked ON linked.id=applications.linked_profile_id
         WHERE applications.professional_id=? ORDER BY applications.id DESC''',(user['id'],)).fetchall()
+        searchable=set()
+        if any(row['project_status']=='open' and not row['project_paused'] and not row['project_suspended'] for row in rows):
+            matching,_=discover_projects(c,user,only_applied=True)
+            searchable={p['id'] for p in matching}
         items=[]
         for row in rows:
             item=restrict_public_fields(dict(row),{'title':'Projet','town':'Commune non affichée','trade':'Métier non affiché'})
@@ -1144,6 +1149,8 @@ def my_applications(user=Depends(require('professional'))):
                     if access['linked_profile_id'] and not access['linked_active']:state='linked_inactive'
                     elif not access['subscription_active']:state='test_access_required'
                     else:state='available'
+            project_id=item.pop('project_id')
+            if project_id in searchable or state=='available':item['viewable_project_id']=project_id
             item['conversation_state']=state
             items.append(item)
     return {'items':items}

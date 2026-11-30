@@ -155,6 +155,7 @@ def test_discovery_favorites_and_saved_search_follow_only_my_application(setup):
     assert set(rows(pro,'unapplied'))=={job,another}
     assert request(pro,v['pcsrf'],'put',f'/api/project-favorites/{job}').status_code==200
     aid=request(pro,v['pcsrf'],'post',f'/api/projects/{job}/apply').json()['id']
+    assert pro.get('/api/my-applications').json()['items'][0]['viewable_project_id']==job
     assert rows(pro,'applied')[job]['own_application']=={'id':aid,'status':'pending'}
     assert set(rows(pro,'unapplied'))=={another}
     assert rows(second,'applied')=={}
@@ -164,5 +165,6 @@ def test_discovery_favorites_and_saved_search_follow_only_my_application(setup):
     assert rows(pro,'applied')[job]['own_application']['status']=='withdrawn'
     assert pro.get('/api/saved-searches').json()['items'][0]['criteria']['application_scope']=='unapplied'
     assert request(v['requester'],v['rcsrf'],'post',f'/api/projects/{job}/close').status_code==200
+    assert 'viewable_project_id' not in pro.get('/api/my-applications').json()['items'][0]
     assert rows(pro,'applied')=={}
     assert pro.get('/api/project-favorites').json()['items'][0]['project'] is None

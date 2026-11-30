@@ -1352,16 +1352,16 @@ test('saved search persists entered criteria including zero and prevents a doubl
  const x=await boot({'/api/session':savedProSession,'/api/projects':{items:[],search_scope:'ready'},'/api/saved-searches':()=>({items:stored}),
  'POST /api/saved-searches':c=>{const item={id:6,...c.body};stored=[item];return item}});
  try{
-  input(x.w,'.project-search [name=q]','fuite');input(x.w,'.project-search [name=budget_from]','0');input(x.w,'.saved-searches [name=label]','Mes critères');
+  input(x.w,'.project-search [name=q]','fuite');input(x.w,'.project-search [name=application_scope]','unapplied');input(x.w,'.project-search [name=budget_from]','0');input(x.w,'.saved-searches [name=label]','Mes critères');
   submit(x.w,'.saved-searches form');submit(x.w,'.saved-searches form');await tick();await tick();
-  const posts=x.calls.filter(c=>c.method==='POST');assert.equal(posts.length,1);assert.equal(posts[0].body.criteria.budget_from,0);assert.equal(posts[0].body.criteria.q,'fuite');assert.equal(posts[0].headers['x-ucp-csrf'],'pro-token');
+  const posts=x.calls.filter(c=>c.method==='POST');assert.equal(posts.length,1);assert.equal(posts[0].body.criteria.budget_from,0);assert.equal(posts[0].body.criteria.q,'fuite');assert.equal(posts[0].body.criteria.application_scope,'unapplied');assert.equal(posts[0].headers['x-ucp-csrf'],'pro-token');
   assert.equal(x.w.document.querySelector('[name=saved_search]').value,'6');assert.equal(x.w.document.querySelector('.project-search [name=q]').value,'fuite');assert.match(x.w.document.querySelector('.saved-searches').textContent,/1 \/ 10/);
  }finally{x.close()}
 });
 
 test('applying a stored search queries current authorized results with all its criteria',async()=>{
- const criteria={q:'fuite',trade:'plomberie',town:'Toulouse',budget_from:0,sort:'oldest'};
- const path='/api/projects?q=fuite&trade=plomberie&town=Toulouse&budget_from=0&sort=oldest';
+ const criteria={q:'fuite',trade:'plomberie',town:'Toulouse',application_scope:'unapplied',budget_from:0,sort:'oldest'};
+ const path='/api/projects?q=fuite&trade=plomberie&town=Toulouse&application_scope=unapplied&budget_from=0&sort=oldest';
  const x=await boot({'/api/session':savedProSession,'/api/projects':{items:[],search_scope:'ready'},'/api/saved-searches':{items:[{id:6,label:'Toulouse',criteria}]},[path]:{items:[]}});
  try{
   chooseSaved(x.w,6);savedButton(x.w,'Appliquer la recherche').click();await tick();
@@ -2727,5 +2727,19 @@ test('a successful application focuses the server-returned application rather th
   savedButton(x.w,'Proposer ma candidature','#view').click();await tick();
   assert.equal(x.w.document.activeElement.id,'application-17');
   assert.equal(x.calls.filter(c=>c.method==='POST').length,1);
+ }finally{x.close()}
+});
+
+test('application tracking opens current listing details and returns focus to the same candidature',async()=>{
+ const project={id:82,title:'Isolation modifiée',town:'Toulouse',trade:'plomberie',photos:[],status:'open',own_application:{id:17,status:'pending'}};
+ const x=await boot({'/api/session':{id:2,name:'Artisan',role:'professional',csrf:'abc'},
+  '/api/v4/projects/82':project,'/api/my-applications':{items:[{id:17,viewable_project_id:82,title:'Isolation modifiée',town:'Toulouse',trade:'plomberie',status:'pending',project_status:'open'}]}});
+ try{
+  await x.w.go('applications');
+  savedButton(x.w,'Relire l’annonce','#view').click();await tick();
+  assert.equal(x.w.document.querySelector('#view h2').textContent,'Isolation modifiée');
+  savedButton(x.w,'← Mes candidatures','#view').click();await tick();
+  assert.equal(x.w.document.activeElement.id,'application-17');
+  assert.equal(x.calls.filter(c=>c.method==='POST').length,0);
  }finally{x.close()}
 });
