@@ -12,6 +12,7 @@ class Criteria(BaseModel):
     trade:str=Field(default='',max_length=61)
     town:str=Field(default='',max_length=90)
     category:str=Field(default='',max_length=80)
+    application_scope:Literal['unapplied','applied']|None=None
     timing:Literal['flexible','month','quarter','urgent']|None=None
     published_within:int|None=Field(default=None,ge=1,le=365,strict=True)
     sort:Literal['newest','oldest']='newest'

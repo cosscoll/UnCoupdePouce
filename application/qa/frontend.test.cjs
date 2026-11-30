@@ -2300,8 +2300,8 @@ test('beta feedback preserves form contents after a server error',async()=>{
 
 test('UX release: clearly labelled 2026-11-30 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
- assert.match(html,/Retours privés sur les projets terminés · 30 novembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-retour-prive-20261130'));
+ assert.match(html,/Recherche et suivi des candidatures artisans · 30 novembre 2026/);
+ assert.ok(html.includes('/assets/app.js?v=ucp-suivi-artisan-20261130'));
  for(const name of ['style.css','analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
  }
@@ -2698,5 +2698,34 @@ test('saved feedback stays available from Mes projets after the home invitation 
   assert.equal(d.activeElement.textContent,'Votre retour est enregistré');
   assert.match(d.querySelector('.project-feedback').textContent,/4 \/ 5/);
   assert.equal(d.querySelector('.project-feedback form'),null);
+ }finally{x.close()}
+});
+
+test('discovery and favorites open the exact application without describing it as a notification',async()=>{
+ const project={id:7,title:'Cuisine',trade:'plomberie',town:'Toulouse',status:'open',own_application:{id:18,status:'withdrawn'}};
+ const x=await boot({'/api/session':{id:2,name:'Artisan',role:'professional',csrf:'abc'},
+  '/api/projects':{items:[project],search_scope:'ready'},
+  '/api/project-favorites':{items:[{project_id:7,available:true,project}],limit:50},
+  '/api/my-applications':{items:[{id:18,title:'Cuisine',trade:'plomberie',town:'Toulouse',status:'withdrawn',project_status:'open'}]}});
+ try{
+  for(const view of ['projects','favorites']){
+   await x.w.go(view);
+   savedButton(x.w,'Ma candidature · Retirée','#view').click();await tick();
+   assert.equal(x.w.document.activeElement.id,'application-18');
+   assert.doesNotMatch(x.w.document.activeElement.textContent,/notification/);
+  }
+ }finally{x.close()}
+});
+
+test('a successful application focuses the server-returned application rather than the project ID',async()=>{
+ const project={id:82,title:'Isolation',town:'Toulouse',trade:'plomberie',trades:['plomberie'],photos:[],status:'open',application_profiles:[{profile:'individual',trades:['plomberie']}]};
+ const x=await boot({'/api/session':{id:2,name:'Artisan',role:'professional',csrf:'abc'},
+  '/api/v4/projects/82':project,'POST /api/projects/82/apply':{id:17,status:'pending'},
+  '/api/my-applications':{items:[82,17].map(id=>({id,title:'Chantier '+id,town:'Toulouse',trade:'plomberie',status:'pending',project_status:'open'}))}});
+ try{
+  await x.w.projectDetail(project);
+  savedButton(x.w,'Proposer ma candidature','#view').click();await tick();
+  assert.equal(x.w.document.activeElement.id,'application-17');
+  assert.equal(x.calls.filter(c=>c.method==='POST').length,1);
  }finally{x.close()}
 });

@@ -1011,8 +1011,10 @@ def discover_projects(c,user):
         p=c.execute('SELECT * FROM profiles WHERE user_id=?',(user['id'],)).fetchone()
         discovery='profile_required' if not p else 'pending_review' if not p['approved'] else 'ready'
         # Authorization precedes all filters. No requester identity or outside counts.
-        possible=c.execute('SELECT '+columns+''' FROM projects p JOIN users u ON u.id=p.requester_id
-            WHERE p.status=? AND p.hidden=0 AND p.suspended=0 AND p.applications_paused=0 AND u.suspended=0 ORDER BY p.id DESC''',('open',)).fetchall() if p and p['approved'] else []
+        possible=c.execute('SELECT '+columns+''', own.id AS own_id,own.status AS own_status
+            FROM projects p JOIN users u ON u.id=p.requester_id
+            LEFT JOIN applications own ON own.project_id=p.id AND own.professional_id=?
+            WHERE p.status=? AND p.hidden=0 AND p.suspended=0 AND p.applications_paused=0 AND u.suspended=0 ORDER BY p.id DESC''',(user['id'],'open')).fetchall() if p and p['approved'] else []
         members = linked_application_profiles(c, user['id']) if possible else []
         rs=[]
         for pr in possible:
@@ -1020,6 +1022,8 @@ def discover_projects(c,user):
             if matches:
                 first = matches[0]
                 row = decorate(pr)
+                own_id,own_status=row.pop('own_id'),row.pop('own_status')
+                row['own_application']={'id':own_id,'status':own_status} if own_id else None
                 row['matching_linked_profile_id'] = next((match['linked_profile_id'] for match in matches if match['profile']=='linked'), None)
                 row['matching_individual_profile'] = first['profile']=='individual'
                 row['match'] = dict(profile=first['profile'], alias=first['alias'], trades=first['trades'], town=pr['town'])
@@ -1034,6 +1038,7 @@ def projects(user=Depends(get_user),q:Annotated[str,Query(max_length=120)]='',
              category:Annotated[str,Query(max_length=80)]='',
              timing:Literal['flexible','month','quarter','urgent']|None=None,
              status:Literal['open','selected','closed','cancelled','suspended','awaiting_review','feedback_available','feedback_saved']|None=None,
+             application_scope:Literal['unapplied','applied']|None=None,
              published_within:Annotated[int|None,Query(ge=1,le=365)]=None,
              sort:Literal['newest','oldest']='newest',
              budget_from:Annotated[int|None,Query(ge=0,le=MAX_BUDGET)]=None,
@@ -1045,6 +1050,9 @@ def projects(user=Depends(get_user),q:Annotated[str,Query(max_length=120)]='',
         if user['role']=='professional':
             saved={r['project_id'] for r in c.execute('SELECT project_id FROM project_favorites WHERE owner_id=?',(user['id'],))}
             for row in rs:row['is_favorite']=row['id'] in saved
+        if application_scope:
+            if user['role']!='professional':error(422,'Filtre réservé aux professionnels')
+            rs=[row for row in rs if bool(row['own_application'])==(application_scope=='applied')]
         taxonomy=[dict(r) for r in c.execute('SELECT id,label,group_name,synonyms FROM taxonomy')]
         filtered=filter_projects(rs,taxonomy,q=q,trade=trade,town=town,category=category,timing=timing,status=status,
                                  published_within=published_within,sort=sort,budget_from=budget_from,budget_to=budget_to)

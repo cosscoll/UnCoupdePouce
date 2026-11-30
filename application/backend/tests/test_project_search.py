@@ -133,3 +133,36 @@ def test_pending_review_counts_follow_decisions_and_availability(setup):
     aid=v['pro'].get('/api/my-applications').json()['items'][0]['id']
     assert v['call'](v['pro'],v['pcsrf'],'post',f'/api/applications/{aid}/withdraw').status_code==200
     assert waiting()==[]
+
+
+def test_discovery_favorites_and_saved_search_follow_only_my_application(setup):
+    v=setup
+    approve(v)
+    request=v['call']
+    pro=v['pro']
+    second=v['intruder']
+    assert request(second,v['icsrf'],'post','/api/profile',json={'trade':'plomberie','town':'Toulouse','siren':'123456790'}).status_code==200
+    approve(v,'intruder')
+    job=project(v)
+    another=project(v)
+    criteria={'application_scope':'unapplied','town':'Toulouse'}
+    saved=request(pro,v['pcsrf'],'post','/api/saved-searches',json={'label':'À découvrir','criteria':criteria})
+    assert saved.status_code==201
+    def rows(client,scope):
+        response=client.get('/api/projects',params={'application_scope':scope,'town':'Toulouse'})
+        assert response.status_code==200
+        return {row['id']:row for row in response.json()['items']}
+    assert set(rows(pro,'unapplied'))=={job,another}
+    assert request(pro,v['pcsrf'],'put',f'/api/project-favorites/{job}').status_code==200
+    aid=request(pro,v['pcsrf'],'post',f'/api/projects/{job}/apply').json()['id']
+    assert rows(pro,'applied')[job]['own_application']=={'id':aid,'status':'pending'}
+    assert set(rows(pro,'unapplied'))=={another}
+    assert rows(second,'applied')=={}
+    assert rows(second,'unapplied')[job]['own_application'] is None
+    assert pro.get('/api/project-favorites').json()['items'][0]['project']['own_application']['id']==aid
+    assert request(pro,v['pcsrf'],'post',f'/api/applications/{aid}/withdraw').status_code==200
+    assert rows(pro,'applied')[job]['own_application']['status']=='withdrawn'
+    assert pro.get('/api/saved-searches').json()['items'][0]['criteria']['application_scope']=='unapplied'
+    assert request(v['requester'],v['rcsrf'],'post',f'/api/projects/{job}/close').status_code==200
+    assert rows(pro,'applied')=={}
+    assert pro.get('/api/project-favorites').json()['items'][0]['project'] is None
