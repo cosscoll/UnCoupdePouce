@@ -2777,3 +2777,21 @@ test('enterprise profile creation submits the chosen trade code from the catalog
   assert.deepEqual(posted,{alias:'Equipe plomberie',trades:['plomberie'],zones:['Toulouse','Blagnac']});
  }finally{x.close()}
 });
+
+test('rereading a project preserves team, status and text filters on return',async()=>{
+ const items=[8,9].map(id=>({id,title:'Cuisine',trade:'plomberie',town:'Toulouse',status:'pending',project_status:'open',linked_profile_id:id,linked_artisan_alias:'Atelier',viewable_project_id:id+10}));
+ const x=await boot({'/api/session':savedProSession,'/api/my-applications':{items},'/api/v4/projects/19':{id:19,title:'Cuisine',town:'Toulouse',trade:'plomberie',status:'open',own_application:{id:9,status:'pending'},photos:[]}});
+ try{
+  await x.w.go('applications',{memberId:9});
+  const d=x.w.document, status=d.querySelector('[name=application_status]');
+  status.value='pending';status.dispatchEvent(new x.w.Event('change'));
+  input(x.w,'[name=application_search]','cui');
+  savedButton(x.w,'Relire l’annonce','#view').click();await tick();
+  savedButton(x.w,'← Mes candidatures','#view').click();await tick();
+  assert.equal(d.querySelector('[name=application_member]').value,'9');
+  assert.equal(d.querySelector('[name=application_status]').value,'pending');
+  assert.equal(d.querySelector('[name=application_search]').value,'cui');
+  assert.equal(d.activeElement.id,'application-9');
+  assert.equal(d.querySelector('#application-8'),null);
+ }finally{x.close()}
+});
