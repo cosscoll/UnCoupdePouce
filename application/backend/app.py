@@ -1000,7 +1000,12 @@ def discover_projects(c,user):
     if user['role']=='requester':
         columns += """, CASE WHEN p.status='open' AND p.hidden=0 AND p.suspended=0 THEN
             (SELECT COUNT(*) FROM applications a WHERE a.project_id=p.id AND a.status='pending')
-            ELSE 0 END AS pending_review_count"""
+            ELSE 0 END AS pending_review_count,
+            CASE WHEN p.status='closed' AND p.cancelled=0 THEN
+                CASE WHEN EXISTS (SELECT 1 FROM project_feedback f WHERE f.project_id=p.id AND f.requester_id=p.requester_id) THEN 'saved'
+                     WHEN p.hidden=0 AND EXISTS (SELECT 1 FROM applications a WHERE a.project_id=p.id AND a.status='accepted') THEN 'available'
+                END
+            END AS feedback_state"""
         rs=[decorate(r) for r in c.execute('SELECT '+columns+' FROM projects p WHERE p.requester_id=? ORDER BY p.id DESC',(user['id'],))]
     elif user['role']=='professional':
         p=c.execute('SELECT * FROM profiles WHERE user_id=?',(user['id'],)).fetchone()
@@ -1028,7 +1033,7 @@ def projects(user=Depends(get_user),q:Annotated[str,Query(max_length=120)]='',
              trade:Annotated[str,Query(max_length=61)]='',town:Annotated[str,Query(max_length=90)]='',
              category:Annotated[str,Query(max_length=80)]='',
              timing:Literal['flexible','month','quarter','urgent']|None=None,
-             status:Literal['open','selected','closed','cancelled','suspended','awaiting_review']|None=None,
+             status:Literal['open','selected','closed','cancelled','suspended','awaiting_review','feedback_available','feedback_saved']|None=None,
              published_within:Annotated[int|None,Query(ge=1,le=365)]=None,
              sort:Literal['newest','oldest']='newest',
              budget_from:Annotated[int|None,Query(ge=0,le=MAX_BUDGET)]=None,

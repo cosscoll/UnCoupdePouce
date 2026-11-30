@@ -2300,8 +2300,8 @@ test('beta feedback preserves form contents after a server error',async()=>{
 
 test('UX release: clearly labelled 2026-11-30 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
- assert.match(html,/Candidatures à examiner sur votre accueil · 30 novembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-accueil-candidatures-20261130'));
+ assert.match(html,/Retours privés sur les projets terminés · 30 novembre 2026/);
+ assert.ok(html.includes('/assets/app.js?v=ucp-retour-prive-20261130'));
  for(const name of ['style.css','analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
  }
@@ -2663,4 +2663,40 @@ test('both dashboards open the conversation named by the latest accessible messa
    assert.equal(x.w.document.querySelector('.chat h3').textContent,'Alex');
   }finally{x.close()}
  }
+});
+
+test('requester home opens the feedback form, retries a transient failure and focuses the form heading',async()=>{
+ const project={id:74,title:'Cuisine',town:'Toulouse',trade:'plomberie',status:'closed',photos:[],feedback_state:'available'};
+ let tries=0;
+ const x=await boot({'/api/projects':{items:[project]},'/api/conversations':{items:[]},
+  '/api/notifications?unread_only=true':{items:[],unread:0},'/api/v4/projects/74':project,
+  '/api/projects/74/applications':{items:[]},
+  '/api/projects/74/feedback':()=>++tries===1?{status:503,data:{detail:'Indisponible'}}:{eligible:true,application_id:8,professional_name:'Artisan'}
+ },null,'http://localhost:8765/particulier');
+ try{
+  const d=x.w.document;
+  savedButton(x.w,'Donner mon retour privé','.home-priority').click();await tick();
+  assert.equal(d.activeElement.textContent,'Retour privé indisponible');
+  savedButton(x.w,'Réessayer de charger mon retour','#view').click();await tick();
+  assert.equal(d.activeElement.textContent,'Votre retour sur la mise en relation');
+  assert.equal(d.querySelectorAll('.project-feedback form').length,1);
+  assert.equal(x.calls.filter(c=>c.method==='POST').length,0);
+ }finally{x.close()}
+});
+
+test('saved feedback stays available from Mes projets after the home invitation disappears',async()=>{
+ const project={id:76,title:'Pose de carrelage',town:'Toulouse',trade:'carrelage',status:'closed',photos:[],feedback_state:'saved'};
+ const x=await boot({'/api/projects':{items:[project]},'/api/conversations':{items:[]},
+  '/api/notifications?unread_only=true':{items:[],unread:0},'/api/v4/projects/76':project,
+  '/api/projects/76/applications':{items:[]},'/api/projects/76/feedback':{eligible:false,feedback:{rating:4,comment:'Bon suivi du chantier.'}}
+ },null,'http://localhost:8765/particulier');
+ try{
+  assert.equal(savedButton(x.w,'Donner mon retour privé','.home-priority'),undefined);
+  await x.w.go('projects');
+  savedButton(x.w,'Relire mon retour privé','#view').click();await tick();
+  const d=x.w.document;
+  assert.equal(d.activeElement.textContent,'Votre retour est enregistré');
+  assert.match(d.querySelector('.project-feedback').textContent,/4 \/ 5/);
+  assert.equal(d.querySelector('.project-feedback form'),null);
+ }finally{x.close()}
 });

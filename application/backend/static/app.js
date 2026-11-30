@@ -254,8 +254,9 @@ async function renderRequesterHome(n){
  function paintPriority(){
   if(epoch!==renderEpoch)return;
   const drafts=received.drafts?.items||[],projects=received.projects?.items||[],conversations=received.conversations?.items||[];
-  const selected=projects.find(p=>p.status==='selected'),open=projects.find(p=>p.status==='open');
+  const selected=projects.find(p=>p.status==='selected'),open=projects.find(p=>p.status==='open'&&!p.suspended&&!p.hidden);
   let title,description,cta,run;
+  const feedbackDue=projects.filter(p=>p.feedback_state==='available');
   const waiting=projects.filter(p=>p.pending_review_count>0);
   const message=latestNotifiedConversation(received.notifications?.items,conversations);
   if(waiting.length){
@@ -287,6 +288,14 @@ async function renderRequesterHome(n){
    title='Une conversation à retrouver';
    description='Vos échanges avec les professionnels sont disponibles.';
    cta='Lire mes messages';run=()=>go('conversations');
+  }else if(feedbackDue.length){
+   title='Comment s’est passée la mise en relation ?';
+   description=feedbackDue.length===1?'Vous pouvez laisser un retour privé sur « '+feedbackDue[0].title+' ».':'Vous pouvez donner votre retour sur '+feedbackDue.length+' projets terminés.';
+   cta=feedbackDue.length===1?'Donner mon retour privé':'Voir les projets à évaluer';
+   run=feedbackDue.length===1?()=>projectDetail(feedbackDue[0],{focusFeedback:true}):()=>{
+    appState.projectFilters={owner:appState.user.id,values:{status:'feedback_available'}};
+    go('projects');
+   };
   }else{
    title='Un projet de travaux en tête ?';
    description='Décrivez simplement votre besoin. Vous pouvez enregistrer un brouillon avant de publier.';
@@ -529,7 +538,7 @@ async function renderProjects(n){
   const advanced=el('details',{class:'search-advanced'},
    el('summary',{text:req?'Filtrer mes projets par statut':'Filtres avancés'}),
    el('div',{class:'search-grid'},
-    req?select('Statut','status',{'':'Tous mes projets',awaiting_review:'Candidatures à examiner',open:'Ouverts',selected:'Professionnel sélectionné',closed:'Terminés',cancelled:'Annulés',suspended:'Suspendus'}):null,
+    req?select('Statut','status',{'':'Tous mes projets',awaiting_review:'Candidatures à examiner',feedback_available:'Retour privé à donner',feedback_saved:'Retour privé enregistré',open:'Ouverts',selected:'Professionnel sélectionné',closed:'Terminés',cancelled:'Annulés',suspended:'Suspendus'}):null,
     !req?select('Catégorie','category',{'':'Toutes les catégories',...Object.fromEntries(groups.map(t=>[t,t]))}):null,
     !req?select('Début souhaité','timing',{'':'Tous les délais',...timingNames}):null,
     !req?select('Publication','published_within',{'':'Toutes les dates','1':'Dernières 24 heures','7':'Sept derniers jours','30':'Trente derniers jours'}):null,
@@ -584,7 +593,7 @@ async function renderProjects(n){
       const info=el('div',{},el('div',{class:'line'},projectBadge(p),intakeBadge(p),p.hidden?el('span',{class:'chip red',text:'En modération'}):null),
         el('h3',{text:p.title}),req&&p.pending_review_count>0?el('span',{class:'chip violet',text:p.pending_review_count===1?'1 candidature à examiner':p.pending_review_count+' candidatures à examiner'}):null,el('p',{text:p.town+' · '+tradeNames(p)}),el('p',{class:'small muted',text:'Début souhaité : '+(timingNames[p.timing]||'Date flexible')}),el('p',{class:'small muted',text:'Budget indicatif : '+budgetText(p)}),!req?matchExplanation(p):null);
       list.append(el('article',{class:'project-row'},el('div',{class:'project-icon'},icon('projects')),info,
-        el('div',{class:'row-actions'},button(req?'Voir les candidatures →':'Voir le projet →',()=>projectDetail(p)),!req?favoriteButton(p,()=>epoch===renderEpoch&&appState.user?.id===owner):null)));
+        el('div',{class:'row-actions'},req&&p.feedback_state?button(p.feedback_state==='saved'?'Relire mon retour privé':'Donner mon retour privé',()=>projectDetail(p,{focusFeedback:true})):null,button(req?'Voir les candidatures →':'Voir le projet →',()=>projectDetail(p)),!req?favoriteButton(p,()=>epoch===renderEpoch&&appState.user?.id===owner):null)));
     }
     if(!rows.length)list.append(empty(req?'Aucun projet ne correspond.':'Aucune mission ne correspond.',
       req?'Essayez d’autres mots-clés ou affichez tous vos projets.':'Élargissez les critères pour trouver davantage de missions disponibles.',
@@ -679,7 +688,7 @@ function renderSavedSearches(n,searchForm,load,valid){
  refresh();
 }
 const normalize=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
-async function projectDetail(p,{candidateId}={}){if(acting)return;const epoch=++renderEpoch,actor=appState.user,sourceView=appState.view;const opened=await action(async()=>{const d=await api('/v4/projects/'+p.id);if(epoch!==renderEpoch||actor!==appState.user)return false;const n=el('div'),req=actor.role==='requester';n.append(button(sourceView==='notifications'?'← Mes notifications':sourceView==='requester-home'?'← Mon accueil':sourceView==='professional-home'?'← Vue d’ensemble':sourceView==='favorites'?'← Mes favoris':actor.role==='professional'?'← Trouver des projets':'← Mes projets',()=>go(sourceView),'link'),heading(d.title,d.town+' · '+tradeNames(d)),projectBadge(d),intakeBadge(d),el('section',{class:'panel'},el('h3',{text:'Le projet en quelques mots'}),el('p',{text:d.description}),el('p',{class:'small muted',text:'Début souhaité : '+({flexible:'flexible',month:'dans le mois',quarter:'dans les trois mois',urgent:'dès que possible'}[d.timing]||'flexible')})));n.append(el('p',{class:'hint',text:'Budget indicatif : '+budgetText(d)+'. Montant déclaré par le demandeur, sans valeur de devis ni paiement dans UCP.'}));if(Object.keys(dimensionPayload(d.dimensions)).length)n.append(el('section',{class:'panel project-measurements'},el('h3',{text:'Dimensions indicatives'}),el('p',{text:dimensionsText(d.dimensions)}),el('p',{class:'hint',text:'Mesures déclarées à titre indicatif, sans diagnostic ni validation technique.'})));if(d.photos.length)n.append(el('div',{class:'photos'},...d.photos.map(id=>el('a',{href:'/api/v4/photos/'+id,target:'_blank',rel:'noopener'},el('img',{src:'/api/v4/photos/'+id,alt:'Photo de test du projet',width:160,height:120})))));
+async function projectDetail(p,{candidateId,focusFeedback=false}={}){if(acting)return;const epoch=++renderEpoch,actor=appState.user,sourceView=appState.view;const opened=await action(async()=>{const d=await api('/v4/projects/'+p.id);if(epoch!==renderEpoch||actor!==appState.user)return false;const n=el('div'),req=actor.role==='requester';n.append(button(sourceView==='notifications'?'← Mes notifications':sourceView==='requester-home'?'← Mon accueil':sourceView==='professional-home'?'← Vue d’ensemble':sourceView==='favorites'?'← Mes favoris':actor.role==='professional'?'← Trouver des projets':'← Mes projets',()=>go(sourceView),'link'),heading(d.title,d.town+' · '+tradeNames(d)),projectBadge(d),intakeBadge(d),el('section',{class:'panel'},el('h3',{text:'Le projet en quelques mots'}),el('p',{text:d.description}),el('p',{class:'small muted',text:'Début souhaité : '+({flexible:'flexible',month:'dans le mois',quarter:'dans les trois mois',urgent:'dès que possible'}[d.timing]||'flexible')})));n.append(el('p',{class:'hint',text:'Budget indicatif : '+budgetText(d)+'. Montant déclaré par le demandeur, sans valeur de devis ni paiement dans UCP.'}));if(Object.keys(dimensionPayload(d.dimensions)).length)n.append(el('section',{class:'panel project-measurements'},el('h3',{text:'Dimensions indicatives'}),el('p',{text:dimensionsText(d.dimensions)}),el('p',{class:'hint',text:'Mesures déclarées à titre indicatif, sans diagnostic ni validation technique.'})));if(d.photos.length)n.append(el('div',{class:'photos'},...d.photos.map(id=>el('a',{href:'/api/v4/photos/'+id,target:'_blank',rel:'noopener'},el('img',{src:'/api/v4/photos/'+id,alt:'Photo de test du projet',width:160,height:120})))));
 if(req){
  const apps=(await api('/projects/'+p.id+'/applications')).items;
  const box=panel('Les professionnels intéressés','Comparez les profils déclarés avant de choisir. Une candidature ne constitue pas un devis. Dans cette préproduction, le chat nécessite une sélection et des droits de test actifs.');
@@ -725,17 +734,19 @@ const candidate=req&&candidateId&&document.getElementById('candidate-'+candidate
 if(candidate){
  candidate.prepend(el('span',{class:'chip violet',text:'Candidature liée à la notification'}));
  candidate.focus();
+}else if(focusFeedback&&$('#view .project-feedback h3')){
+ const heading=$('#view .project-feedback h3');heading.tabIndex=-1;heading.focus();
 }else focusPageHeading();
 UCPAnalytics.track('project_viewed');return true});
 if(!opened&&epoch===renderEpoch&&actor===appState.user)await render();
 }
 
-async function renderProjectFeedback(holder,project){
- const section=el('section',{class:'panel project-feedback'});
+async function renderProjectFeedback(holder,project,section=el('section',{class:'panel project-feedback'})){
  try{
   const data=await api('/projects/'+project.id+'/feedback');
-  if(!data.eligible&&!data.feedback)return;
-  holder.append(section);
+  if(!data.eligible&&!data.feedback){section.remove();return}
+  section.replaceChildren();
+  if(!section.parentNode)holder.append(section);
   const saved=feedback=>{
    section.replaceChildren(
     el('span',{class:'eyebrow',text:'RETOUR D’EXPÉRIENCE PRIVÉ'}),
@@ -774,12 +785,22 @@ async function renderProjectFeedback(holder,project){
      body:{application_id:data.application_id,rating:Number(rating.value),
       comment:comment.value.trim(),collaboration_confirmed:confirmed.checked}
     }),'Retour privé enregistré.');
-    if(result?.feedback)saved(result.feedback);
+    if(result?.feedback){
+     saved(result.feedback);
+     const title=section.querySelector('h3');title.tabIndex=-1;title.focus();
+    }
    }finally{if(form.isConnected)submit.disabled=false}
   });
  }catch{
   // Feedback is secondary. A temporary error must not hide the project's actions.
-  holder.append(el('p',{class:'hint',text:'Le module de retour d’expérience est momentanément indisponible.'}));
+  const retry=button('Réessayer de charger mon retour',async()=>{
+   retry.disabled=true;
+   await renderProjectFeedback(holder,project,section);
+   const title=section.querySelector('h3');
+   if(section.isConnected&&title){title.tabIndex=-1;title.focus()}
+  });
+  section.replaceChildren(el('h3',{text:'Retour privé indisponible'}),el('p',{class:'hint',text:'Le module de retour d’expérience est momentanément indisponible.'}),retry);
+  if(!section.parentNode)holder.append(section);
  }
 }
 
@@ -1807,6 +1828,7 @@ $('#release-notes').addEventListener('click',()=>{
  const details=el('div',{class:'release-notes-dialog'},
   el('p',{text:'Mise à jour du 30 novembre 2026.'}),
   el('ul',{},
+   el('li',{text:'Après la clôture d’un projet avec un professionnel sélectionné, retrouvez le retour privé depuis votre accueil ou depuis Mes projets. Vous pouvez ensuite relire votre évaluation.'}),
    el('li',{text:'Sur votre accueil, retrouvez les candidatures à examiner et ouvrez le chantier concerné. Une notification de message peut aussi vous conduire directement au bon échange.'}),
    el('li',{text:'Depuis les notifications et les tableaux de bord, ouvrez la candidature concernée. Dans Mes candidatures, combinez un statut avec le nom du chantier, la ville, le métier ou le nom de l’artisan.'}),
    el('li',{text:'Accueil particulier : une prochaine étape adaptée à vos annonces, brouillons ou conversations. Les statistiques sont dans « Voir toute mon activité ».'}),

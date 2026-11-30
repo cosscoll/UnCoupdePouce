@@ -42,6 +42,11 @@ def test_owner_private_feedback_after_close_and_account_export(setup):
     v=setup;pid,aid=prepare_selected(v,finished=True)
     route=f"/api/projects/{pid}/feedback";owner=v["requester"]
     d=owner.get(route).json()
+    def filtered(status):
+        return owner.get('/api/projects',params={'status':status}).json()['items']
+    assert [(row['id'],row['feedback_state']) for row in filtered('feedback_available')]==[(pid,'available')]
+    assert filtered('feedback_saved')==[]
+    assert v['other'].get('/api/projects',params={'status':'feedback_available'}).json()['items']==[]
     assert d["eligible"] is True and d["application_id"]==aid
     assert d["visibility"]=="private_test"
     assert v["pro"].get(route).status_code==403
@@ -51,6 +56,10 @@ def test_owner_private_feedback_after_close_and_account_export(setup):
     assert owner.post(route,json=body(aid)).status_code==403 # CSRF required
     created=v["call"](owner,v["rcsrf"],"post",route,json=body(aid))
     assert created.status_code==201,created.text
+    assert filtered('feedback_available')==[]
+    saved=filtered('feedback_saved')
+    assert [(row['id'],row['feedback_state']) for row in saved]==[(pid,'saved')]
+    assert 'rating' not in saved[0] and 'comment' not in saved[0]
     assert created.json()["feedback"]["rating"]==5
     read=owner.get(route).json()
     assert read["eligible"] is False and read["feedback"]["application_id"]==aid
@@ -89,6 +98,7 @@ def test_cancelled_project_does_not_allow_private_rating(setup):
     v=setup;pid,aid=prepare_selected(v,finished=True,cancelled=True)
     route=f"/api/projects/{pid}/feedback"
     d=v["requester"].get(route).json()
+    assert v['requester'].get('/api/projects',params={'status':'feedback_available'}).json()['items']==[]
     assert d["eligible"] is False and d["cancelled"] is True
     assert v["call"](v["requester"],v["rcsrf"],"post",route,json=body(aid)).status_code==409
 

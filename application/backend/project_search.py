@@ -28,6 +28,8 @@ def filter_projects(items,taxonomy,*,q='',trade='',town='',category='',timing=No
         if timing and p['timing']!=timing:return False
         if status=='awaiting_review':
             if not p.get('pending_review_count'):return False
+        elif status in ('feedback_available','feedback_saved'):
+            if p.get('feedback_state')!=status.removeprefix('feedback_'):return False
         elif status=='cancelled':
             if not p.get('cancelled'):return False
         elif status=='suspended':
