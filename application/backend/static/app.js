@@ -234,6 +234,13 @@ async function render(options={}){
   await f(fragment,options);if(epoch===renderEpoch)target.replaceChildren(...fragment.childNodes);
  }catch(e){if(epoch===renderEpoch){clear(target);viewError(target,e)}}
 }
+function latestNotifiedConversation(notices,conversations){
+ const available=new Map(conversations.filter(c=>c.subscription_active&&(!c.linked_profile_id||c.linked_active)).map(c=>[c.application_id,c]));
+ for(const note of notices||[]){
+  if(note.event_type==='new_message'&&!note.read_at&&available.has(note.entity_id))return available.get(note.entity_id);
+ }
+ return null;
+}
 async function renderRequesterHome(n){
  if(appState.user.role!=='requester')throw Error('Cet accueil est réservé à l’espace particulier.');
  const epoch=renderEpoch;
@@ -249,7 +256,22 @@ async function renderRequesterHome(n){
   const drafts=received.drafts?.items||[],projects=received.projects?.items||[],conversations=received.conversations?.items||[];
   const selected=projects.find(p=>p.status==='selected'),open=projects.find(p=>p.status==='open');
   let title,description,cta,run;
-  if(selected&&conversations.length){
+  const waiting=projects.filter(p=>p.pending_review_count>0);
+  const message=latestNotifiedConversation(received.notifications?.items,conversations);
+  if(waiting.length){
+   const total=waiting.reduce((sum,p)=>sum+p.pending_review_count,0);
+   title=total===1?'Une candidature à examiner':total+' candidatures à examiner';
+   description=waiting.length===1?'Projet « '+waiting[0].title+' ».':waiting.length+' de vos projets ont reçu des candidatures en attente de décision.';
+   cta=waiting.length===1?'Examiner les candidatures':'Voir les projets concernés';
+   run=waiting.length===1?()=>projectDetail(waiting[0]):()=>{
+    appState.projectFilters={owner:appState.user.id,values:{status:'awaiting_review'}};
+    go('projects');
+   };
+  }else if(message){
+   title='Un message à retrouver';
+   description=message.title+' · '+message.peer;
+   cta='Lire le message';run=()=>go('conversations',{conversationId:message.application_id});
+  }else if(selected&&conversations.length){
    title='Votre professionnel est sélectionné';
    description='Retrouvez votre échange et poursuivez votre projet.';
    cta='Ouvrir mes messages';run=()=>go('conversations');
@@ -388,6 +410,7 @@ async function renderProfessionalHome(n){
   if(epoch!==renderEpoch)return;
   const profile=snapshot.profile?.profile,missions=snapshot.projects?.items||[],
    applications=snapshot.applications?.items||[],conversations=snapshot.conversations?.items||[];
+  const message=latestNotifiedConversation(snapshot.notifications?.items,conversations);
   let title,description,cta,run;
   if(snapshot.profile&&!profile){
    title='Complétez votre profil professionnel';
@@ -397,6 +420,10 @@ async function renderProfessionalHome(n){
    title='Votre profil est en cours d’examen';
    description='Vous pouvez vérifier vos informations pendant que votre accès de test est examiné.';
    cta='Vérifier mon profil';run=()=>go('profile');
+  }else if(message){
+   title='Un message à retrouver';
+   description=message.title+' · '+message.peer;
+   cta='Lire le message';run=()=>go('conversations',{conversationId:message.application_id});
   }else if(conversations.some(c=>c.subscription_active&&(!c.linked_profile_id||c.linked_active))){
    title='Vos conversations sont accessibles';
    description='Retrouvez les projets pour lesquels un échange est disponible.';
@@ -404,7 +431,7 @@ async function renderProfessionalHome(n){
   }else if(applications.some(a=>a.status==='pending'&&a.project_status!=='closed')){
    title='Vous avez une candidature en attente';
    description='Suivez votre proposition pendant que le demandeur examine les profils.';
-   cta='Suivre ma candidature';run=()=>go('applications');
+   cta='Voir les candidatures en attente';run=()=>go('applications',{applicationFilter:'pending'});
   }else{
    const count=missions.filter(p=>p.status==='open').length;
    title=count?'Des chantiers correspondent à votre activité':'Recherchez votre prochain chantier';
@@ -502,7 +529,7 @@ async function renderProjects(n){
   const advanced=el('details',{class:'search-advanced'},
    el('summary',{text:req?'Filtrer mes projets par statut':'Filtres avancés'}),
    el('div',{class:'search-grid'},
-    req?select('Statut','status',{'':'Tous mes projets',open:'Ouverts',selected:'Professionnel sélectionné',closed:'Terminés',cancelled:'Annulés',suspended:'Suspendus'}):null,
+    req?select('Statut','status',{'':'Tous mes projets',awaiting_review:'Candidatures à examiner',open:'Ouverts',selected:'Professionnel sélectionné',closed:'Terminés',cancelled:'Annulés',suspended:'Suspendus'}):null,
     !req?select('Catégorie','category',{'':'Toutes les catégories',...Object.fromEntries(groups.map(t=>[t,t]))}):null,
     !req?select('Début souhaité','timing',{'':'Tous les délais',...timingNames}):null,
     !req?select('Publication','published_within',{'':'Toutes les dates','1':'Dernières 24 heures','7':'Sept derniers jours','30':'Trente derniers jours'}):null,
@@ -555,7 +582,7 @@ async function renderProjects(n){
     clear(list);count.textContent=rows.length+' projet'+(rows.length>1?'s':'')+' selon vos critères';
     for(const p of rows){
       const info=el('div',{},el('div',{class:'line'},projectBadge(p),intakeBadge(p),p.hidden?el('span',{class:'chip red',text:'En modération'}):null),
-        el('h3',{text:p.title}),el('p',{text:p.town+' · '+tradeNames(p)}),el('p',{class:'small muted',text:'Début souhaité : '+(timingNames[p.timing]||'Date flexible')}),el('p',{class:'small muted',text:'Budget indicatif : '+budgetText(p)}),!req?matchExplanation(p):null);
+        el('h3',{text:p.title}),req&&p.pending_review_count>0?el('span',{class:'chip violet',text:p.pending_review_count===1?'1 candidature à examiner':p.pending_review_count+' candidatures à examiner'}):null,el('p',{text:p.town+' · '+tradeNames(p)}),el('p',{class:'small muted',text:'Début souhaité : '+(timingNames[p.timing]||'Date flexible')}),el('p',{class:'small muted',text:'Budget indicatif : '+budgetText(p)}),!req?matchExplanation(p):null);
       list.append(el('article',{class:'project-row'},el('div',{class:'project-icon'},icon('projects')),info,
         el('div',{class:'row-actions'},button(req?'Voir les candidatures →':'Voir le projet →',()=>projectDetail(p)),!req?favoriteButton(p,()=>epoch===renderEpoch&&appState.user?.id===owner):null)));
     }
@@ -1780,6 +1807,7 @@ $('#release-notes').addEventListener('click',()=>{
  const details=el('div',{class:'release-notes-dialog'},
   el('p',{text:'Mise à jour du 30 novembre 2026.'}),
   el('ul',{},
+   el('li',{text:'Sur votre accueil, retrouvez les candidatures à examiner et ouvrez le chantier concerné. Une notification de message peut aussi vous conduire directement au bon échange.'}),
    el('li',{text:'Depuis les notifications et les tableaux de bord, ouvrez la candidature concernée. Dans Mes candidatures, combinez un statut avec le nom du chantier, la ville, le métier ou le nom de l’artisan.'}),
    el('li',{text:'Accueil particulier : une prochaine étape adaptée à vos annonces, brouillons ou conversations. Les statistiques sont dans « Voir toute mon activité ».'}),
    el('li',{text:'Accueil professionnel : accès direct aux chantiers et à l’action prioritaire selon votre profil et vos candidatures.'}),

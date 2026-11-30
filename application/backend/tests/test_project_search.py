@@ -108,3 +108,28 @@ def test_search_rejects_invalid_parameters(setup):
     c=setup['pro']
     for params in [{'q':'a'*121},{'trade':'a'*62},{'town':'a'*91},{'category':'a'*81},{'timing':'tomorrow'},{'published_within':0},{'published_within':366},{'sort':'secret'},{'status':'private'}]:
         assert c.get('/api/projects',params=params).status_code==422
+
+
+def test_pending_review_counts_follow_decisions_and_availability(setup):
+    v=setup
+    approve(v)
+    job=project(v)
+    project(v)
+    def waiting():
+        return v['requester'].get('/api/projects',params={'status':'awaiting_review'}).json()['items']
+    assert waiting()==[]
+    assert v['call'](v['pro'],v['pcsrf'],'post',f'/api/projects/{job}/apply').status_code==201
+    assert [(p['id'],p['pending_review_count']) for p in waiting()]==[(job,1)]
+    assert 'pending_review_count' not in v['pro'].get('/api/projects').json()['items'][0]
+    assert v['other'].get('/api/projects',params={'status':'awaiting_review'}).json()['items']==[]
+    def change(route, **payload):
+        return v['call'](v['requester'],v['rcsrf'],'post',f'/api/projects/{job}/{route}',json=payload)
+    assert change('application-intake',paused=True,version=0).status_code==200
+    assert waiting()[0]['pending_review_count']==1
+    assert change('suspension',suspended=True,version=1).status_code==200
+    assert waiting()==[]
+    assert change('suspension',suspended=False,version=2).status_code==200
+    assert waiting()[0]['id']==job
+    aid=v['pro'].get('/api/my-applications').json()['items'][0]['id']
+    assert v['call'](v['pro'],v['pcsrf'],'post',f'/api/applications/{aid}/withdraw').status_code==200
+    assert waiting()==[]

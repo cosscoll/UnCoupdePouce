@@ -2300,8 +2300,8 @@ test('beta feedback preserves form contents after a server error',async()=>{
 
 test('UX release: clearly labelled 2026-11-30 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
- assert.match(html,/Accès direct aux candidatures depuis les notifications · 30 novembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-notifications-20261130'));
+ assert.match(html,/Candidatures à examiner sur votre accueil · 30 novembre 2026/);
+ assert.ok(html.includes('/assets/app.js?v=ucp-accueil-candidatures-20261130'));
  for(const name of ['style.css','analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
  }
@@ -2627,4 +2627,40 @@ test('a requester can retry a failed candidate shortcut from the dashboard',asyn
   savedButton(x.w,'← Mon accueil','#view').click();await tick();
   assert.ok(savedButton(x.w,'Voir la candidature du projet','#view'));
  }finally{x.close()}
+});
+
+test('requester priority opens only projects with pending decisions ahead of drafts',async()=>{
+ const projects=[{id:5,title:'Cuisine',pending_review_count:2},{id:6,title:'Salle de bains',pending_review_count:1},{id:7,title:'Toiture',pending_review_count:0}].map(p=>({...p,status:'open',town:'Toulouse',trade:'plomberie'}));
+ const x=await boot({'/api/projects':{items:projects},'/api/projects?status=awaiting_review&sort=newest':{items:projects.slice(0,2)},
+  '/api/v4/drafts':{items:[{id:71,title:'Brouillon'}]},'/api/conversations':{items:[]},
+  '/api/notifications?unread_only=true':{items:[],unread:0}},null,'http://localhost:8765/particulier');
+ try{
+  const d=x.w.document;
+  assert.match(d.querySelector('.home-priority').textContent,/3 candidatures à examiner/);
+  d.querySelector('.home-priority button').click();await tick();
+  assert.equal(d.querySelector('[name=status]').value,'awaiting_review');
+  assert.deepEqual([...d.querySelectorAll('.project-row h3')].map(n=>n.textContent),['Cuisine','Salle de bains']);
+  assert.match(d.querySelector('.project-row').textContent,/2 candidatures à examiner/);
+ }finally{x.close()}
+});
+
+test('both dashboards open the conversation named by the latest accessible message notice',async()=>{
+ for(const role of ['professional','requester']){
+  const calls=[];
+  const x=await boot({
+   '/api/session':{id:2,name:'Test',role,csrf:'abc'},
+   '/api/projects':{items:[]},'/api/my-profile':{profile:{approved:1}},'/api/my-applications':{items:[]},
+   '/api/conversations':{items:[{application_id:2,title:'Peinture',peer:'Charlie',subscription_active:0},{application_id:4,title:'Cuisine',peer:'Camille',subscription_active:1},{application_id:5,title:'Salon',peer:'Alex',subscription_active:1}]},
+   '/api/notifications?unread_only=true':{unread:3,items:[2,5,4].map(id=>({id,event_type:'new_message',entity_id:id,message:'Nouveau message'}))},
+   '/api/conversations/5/messages':()=>{calls.push(5);return {items:[]}}
+  },null,'http://localhost:8765/'+(role==='requester'?'particulier':'professionnel'));
+  try{
+   const priority=x.w.document.querySelector('.home-priority');
+   assert.match(priority.textContent,/Salon · Alex/);
+   assert.equal(calls.length,0);
+   priority.querySelector('button').click();await tick();
+   assert.deepEqual(calls,[5]);
+   assert.equal(x.w.document.querySelector('.chat h3').textContent,'Alex');
+  }finally{x.close()}
+ }
 });

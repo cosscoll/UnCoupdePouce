@@ -26,7 +26,9 @@ def filter_projects(items,taxonomy,*,q='',trade='',town='',category='',timing=No
         if town and normalize(p['town'])!=normalize(town.strip()):return False
         if category and not any(normalize(catalog.get(t,{}).get('group_name',''))==normalize(category) for t in scope):return False
         if timing and p['timing']!=timing:return False
-        if status=='cancelled':
+        if status=='awaiting_review':
+            if not p.get('pending_review_count'):return False
+        elif status=='cancelled':
             if not p.get('cancelled'):return False
         elif status=='suspended':
             if not p.get('suspended'):return False

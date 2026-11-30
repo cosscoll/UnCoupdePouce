@@ -998,6 +998,9 @@ def discover_projects(c,user):
     (SELECT payload FROM drafts WHERE project_id=p.id ORDER BY id LIMIT 1) AS draft_payload'''
     discovery='not_applicable'
     if user['role']=='requester':
+        columns += """, CASE WHEN p.status='open' AND p.hidden=0 AND p.suspended=0 THEN
+            (SELECT COUNT(*) FROM applications a WHERE a.project_id=p.id AND a.status='pending')
+            ELSE 0 END AS pending_review_count"""
         rs=[decorate(r) for r in c.execute('SELECT '+columns+' FROM projects p WHERE p.requester_id=? ORDER BY p.id DESC',(user['id'],))]
     elif user['role']=='professional':
         p=c.execute('SELECT * FROM profiles WHERE user_id=?',(user['id'],)).fetchone()
@@ -1025,7 +1028,7 @@ def projects(user=Depends(get_user),q:Annotated[str,Query(max_length=120)]='',
              trade:Annotated[str,Query(max_length=61)]='',town:Annotated[str,Query(max_length=90)]='',
              category:Annotated[str,Query(max_length=80)]='',
              timing:Literal['flexible','month','quarter','urgent']|None=None,
-             status:Literal['open','selected','closed','cancelled','suspended']|None=None,
+             status:Literal['open','selected','closed','cancelled','suspended','awaiting_review']|None=None,
              published_within:Annotated[int|None,Query(ge=1,le=365)]=None,
              sort:Literal['newest','oldest']='newest',
              budget_from:Annotated[int|None,Query(ge=0,le=MAX_BUDGET)]=None,
