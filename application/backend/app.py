@@ -1264,7 +1264,7 @@ def conversations(user=Depends(get_user)):
             return {'items':[]}
         items=c.execute(f"""SELECT applications.id AS application_id,projects.title,users.name AS peer,
                    profiles.subscription_active,applications.linked_profile_id,linked.is_active AS linked_active,
-                   recent.created_at AS last_message_at
+                   projects.id AS project_id,recent.created_at AS last_message_at
                FROM applications JOIN projects ON applications.project_id=projects.id
                JOIN users ON users.id={peer} JOIN profiles ON profiles.user_id=applications.professional_id
                LEFT JOIN enterprise_artisans linked ON linked.id=applications.linked_profile_id

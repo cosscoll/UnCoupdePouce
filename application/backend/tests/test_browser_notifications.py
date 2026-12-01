@@ -69,8 +69,8 @@ def test_browser_notification_to_chantier_on_phone_and_desktop(setup):
                     return resp.json()['value']
                 def script(source):
                     return post('/execute/sync',{'script':source,'args':[]})
-                def click(text):
-                    selector=f"//*[@id='view']//button[normalize-space(.)='{text}']"
+                def click(text,scope="view"):
+                    selector=f"//*[@id='{scope}']//button[normalize-space(.)='{text}']"
                     element=post('/element',{'using':'xpath','value':selector})
                     post('/execute/sync',{'script':"arguments[0].scrollIntoView({block:'center',behavior:'instant'})",'args':[element]})
                     post('/element/'+next(iter(element.values()))+'/click',{})
@@ -90,6 +90,16 @@ def test_browser_notification_to_chantier_on_phone_and_desktop(setup):
                     click('Ouvrir la conversation')
                     wait_for(lambda:script("return document.querySelectorAll('.chat-log .bubble').length===2"))
                     assert script("return document.querySelector('.conversation-choice').textContent.includes('Dernier message')")
+                    draft='Pouvez-vous préciser la date ?'
+                    textarea=post('/element',{'using':'css selector','value':'.chat-compose textarea'})
+                    post('/element/'+next(iter(textarea.values()))+'/value',{'text':draft})
+                    click('Consulter le chantier')
+                    wait_for(lambda:script("return document.querySelector('#dialog[open] h4')?.textContent.includes('Réfection installation')"))
+                    assert script("return document.querySelector('#dialog').textContent.includes('Toulouse')")
+                    assert script("return document.querySelector('#dialog').scrollWidth <= document.querySelector('#dialog').clientWidth")
+                    click('Fermer','dialog')
+                    assert script("return document.querySelector('.chat-compose textarea').value")==draft
+                    assert script("return document.querySelectorAll('.chat-log .bubble').length")==2
                     assert script('return document.documentElement.scrollWidth <= innerWidth')
                 finally:
                     wd.delete(session)

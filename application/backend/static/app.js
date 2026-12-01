@@ -696,7 +696,25 @@ function renderSavedSearches(n,searchForm,load,valid){
  refresh();
 }
 const normalize=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
-async function projectDetail(p,{candidateId,focusFeedback=false,applicationFilters}={}){if(acting)return;const epoch=++renderEpoch,actor=appState.user,sourceView=appState.view;const opened=await action(async()=>{const d=await api('/v4/projects/'+p.id);if(epoch!==renderEpoch||actor!==appState.user)return false;const n=el('div'),req=actor.role==='requester';n.append(button(sourceView==='applications'?'← Mes candidatures':sourceView==='notifications'?'← Mes notifications':sourceView==='requester-home'?'← Mon accueil':sourceView==='professional-home'?'← Vue d’ensemble':sourceView==='favorites'?'← Mes favoris':actor.role==='professional'?'← Trouver des projets':'← Mes projets',()=>go(sourceView,{applicationId:d.own_application?.id,applicationFilters}),'link'),heading(d.title,d.town+' · '+tradeNames(d)),projectBadge(d),intakeBadge(d),el('section',{class:'panel'},el('h3',{text:'Le projet en quelques mots'}),el('p',{text:d.description}),el('p',{class:'small muted',text:'Début souhaité : '+({flexible:'flexible',month:'dans le mois',quarter:'dans les trois mois',urgent:'dès que possible'}[d.timing]||'flexible')})));n.append(el('p',{class:'hint',text:'Budget indicatif : '+budgetText(d)+'. Montant déclaré par le demandeur, sans valeur de devis ni paiement dans UCP.'}));if(Object.keys(dimensionPayload(d.dimensions)).length)n.append(el('section',{class:'panel project-measurements'},el('h3',{text:'Dimensions indicatives'}),el('p',{text:dimensionsText(d.dimensions)}),el('p',{class:'hint',text:'Mesures déclarées à titre indicatif, sans diagnostic ni validation technique.'})));if(d.photos.length)n.append(el('div',{class:'photos'},...d.photos.map(id=>el('a',{href:'/api/v4/photos/'+id,target:'_blank',rel:'noopener'},el('img',{src:'/api/v4/photos/'+id,alt:'Photo de test du projet',width:160,height:120})))));
+function projectBrief(d){
+ const brief=document.createDocumentFragment();
+ const timing={flexible:'flexible',month:'dans le mois',quarter:'dans les trois mois',urgent:'dès que possible'};
+ brief.append(el('section',{class:'panel'},el('h3',{text:'Le projet en quelques mots'}),el('p',{text:d.description}),
+  el('p',{class:'small muted',text:'Début souhaité : '+(timing[d.timing]||'flexible')})),
+  el('p',{class:'hint',text:'Budget indicatif : '+budgetText(d)+'. Montant déclaré par le demandeur, sans valeur de devis ni paiement dans UCP.'}));
+ if(Object.keys(dimensionPayload(d.dimensions)).length){
+  brief.append(el('section',{class:'panel project-measurements'},el('h3',{text:'Dimensions indicatives'}),
+   el('p',{text:dimensionsText(d.dimensions)}),el('p',{class:'hint',text:'Mesures déclarées à titre indicatif, sans diagnostic ni validation technique.'})));
+ }
+ if(d.photos?.length){
+  const photos=el('div',{class:'photos'});
+  d.photos.forEach((id,index)=>photos.append(el('a',{href:'/api/v4/photos/'+id,target:'_blank',rel:'noopener'},
+   el('img',{src:'/api/v4/photos/'+id,alt:'Photo du chantier '+(index+1)+' sur '+d.photos.length,width:160,height:120}))));
+  brief.append(photos);
+ }
+ return brief;
+}
+async function projectDetail(p,{candidateId,focusFeedback=false,applicationFilters}={}){if(acting)return;const epoch=++renderEpoch,actor=appState.user,sourceView=appState.view;const opened=await action(async()=>{const d=await api('/v4/projects/'+p.id);if(epoch!==renderEpoch||actor!==appState.user)return false;const n=el('div'),req=actor.role==='requester';n.append(button(sourceView==='applications'?'← Mes candidatures':sourceView==='notifications'?'← Mes notifications':sourceView==='requester-home'?'← Mon accueil':sourceView==='professional-home'?'← Vue d’ensemble':sourceView==='favorites'?'← Mes favoris':actor.role==='professional'?'← Trouver des projets':'← Mes projets',()=>go(sourceView,{applicationId:d.own_application?.id,applicationFilters}),'link'),heading(d.title,d.town+' · '+tradeNames(d)),projectBadge(d),intakeBadge(d),projectBrief(d));
 if(req){
  const apps=(await api('/projects/'+p.id+'/applications')).items;
  const box=panel('Les professionnels intéressés','Comparez les profils déclarés avant de choisir. Une candidature ne constitue pas un devis. Dans cette préproduction, le chat nécessite une sélection et des droits de test actifs.');
@@ -1356,6 +1374,23 @@ async function openChat(n,a,drafts=new Map()){
   const actor=appState.user,session=appState.csrf;
   const valid=()=>epoch===chatEpoch&&actor===appState.user&&session===appState.csrf;
   n.append(el('h3',{tabindex:'-1',text:a.peer}),el('p',{class:'small muted',text:a.title}));
+  if(Number.isSafeInteger(a.project_id)&&a.project_id>0){
+   const openBrief=async()=>{
+    const content=el('div',{},el('p',{role:'status',text:'Chargement du chantier…'}));
+    showDialog('Fiche du chantier',content);
+    const current=()=>valid()&&content.isConnected&&$('#dialog').open;
+    try{
+     const d=await api('/v4/projects/'+a.project_id);
+     if(!current())return;
+     clear(content).append(el('h4',{text:d.title}),el('p',{text:d.town+' · '+tradeNames(d)}),projectBadge(d),projectBrief(d));
+    }catch(error){
+     if(!current())return;
+     clear(content).append(el('p',{role:'status',text:error.message}));
+     if(![401,403,404].includes(error.status))content.append(button('Réessayer',openBrief));
+    }
+   };
+   n.append(button('Consulter le chantier',openBrief,'outline'));
+  }
   const log=el('div',{class:'chat-log','aria-live':'polite','aria-label':'Messages'});
   const input=field('Votre message','body','textarea',{maxlength:2000});
   const textarea=input.querySelector('textarea');
@@ -1927,6 +1962,7 @@ $('#release-notes').addEventListener('click',()=>{
    el('li',{text:'Depuis les notifications et les tableaux de bord, ouvrez la candidature concernée. Dans Mes candidatures, combinez un statut avec le nom du chantier, la ville, le métier ou le nom de l’artisan.'}),
    el('li',{text:'Accueil particulier : une prochaine étape adaptée à vos annonces, brouillons ou conversations. Les statistiques sont dans « Voir toute mon activité ».'}),
    el('li',{text:'Accueil professionnel : accès direct aux chantiers et à l’action prioritaire selon votre profil et vos candidatures.'}),
+   el('li',{text:'Dans une conversation, consultez la description, le budget, les dimensions et les photos du chantier sans perdre votre saisie.'}),
    el('li',{text:'Notifications : filtrez par sujet et marquez un seul sujet comme lu. Les nouvelles alertes arrivées depuis le chargement restent à lire.'}),
    el('li',{text:'Messagerie privée : retrouvez les 40 derniers messages, remontez les échanges précédents et conservez votre saisie quand vous changez de conversation dans cette rubrique.'}),
    el('li',{text:'Menu professionnel : quatre rubriques principales ; favoris, entreprise, compte et autres fonctions dans « Mon activité et réglages ».'}),

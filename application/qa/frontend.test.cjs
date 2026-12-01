@@ -2308,7 +2308,7 @@ test('beta feedback preserves form contents after a server error',async()=>{
 test('UX release: clearly labelled 2026-12-01 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
  assert.match(html,/Messagerie et notifications par sujet · 1er décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-notifications-20261201'));
+ assert.ok(html.includes('/assets/app.js?v=ucp-chantier-chat-20261201'));
  assert.ok(html.includes('/assets/style.css?v=ucp-notifications-20261201'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
@@ -2887,5 +2887,31 @@ test('notification topic selection scopes the counter, bulk action and unread fi
   assert.ok(mark.disabled);assert.equal(d.querySelectorAll('#view article').length,0);
   assert.match(d.querySelector('#view').textContent,/2 notification.*0 pour ce sujet/);
   assert.equal(x.calls.filter(c=>c.method==='POST').length,1);
+ }finally{x.close()}
+});
+
+test('chat brief ignores a late response and retries without losing the current draft',async()=>{
+ let finish,attempts=0;
+ const x=await boot({
+  '/api/conversations/12/messages?limit=40':{items:[]},
+  '/api/v4/projects/71':()=>{
+   if(++attempts===1)return new Promise(resolve=>{finish=resolve});
+   if(attempts===2)return {status:503,data:{detail:'Service momentanément indisponible'}};
+   return {id:71,title:'Réfection cuisine',description:'Reprise du mur.',trade:'plomberie',town:'Toulouse',status:'selected',photos:[7],budget_min:500,dimensions:{surface_m2:12}};
+  }
+ });
+ try{
+  const w=x.w,d=w.document,holder=d.createElement('section');d.body.append(holder);
+  await w.openChat(holder,{application_id:12,project_id:71,peer:'Alice',title:'Cuisine'});
+  input(w,'.chat-compose textarea','Brouillon de réponse');
+  const open=[...holder.querySelectorAll('button')].find(b=>b.textContent==='Consulter le chantier');
+  open.click();await tick();d.querySelector('#dialog').close();
+  open.click();await tick();assert.match(d.querySelector('#dialog-content').textContent,/momentanément indisponible/);
+  finish({title:'Ancienne réponse',photos:[]});await tick();assert.doesNotMatch(d.querySelector('#dialog-content').textContent,/Ancienne réponse/);
+  savedButton(w,'Réessayer','#dialog').click();await tick();
+  assert.match(d.querySelector('#dialog-content').textContent,/Réfection cuisine.*Toulouse.*Reprise du mur.*500.*12 m²/);
+  assert.equal(d.querySelector('#dialog a').getAttribute('href'),'/api/v4/photos/7');
+  assert.equal(holder.querySelector('textarea').value,'Brouillon de réponse');
+  assert.equal(x.calls.filter(c=>c.method==='POST').length,0);
  }finally{x.close()}
 });
