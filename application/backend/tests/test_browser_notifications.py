@@ -61,7 +61,7 @@ def test_browser_notification_to_chantier_on_phone_and_desktop(setup):
             wait_for(ready)
             for role,path,width in [('pro','professionnel',390),('requester','particulier',1366)]:
                 options={'args':['--headless=new','--disable-dev-shm-usage','--no-sandbox','--disable-background-networking']}
-                resp=wd.post('/session',json={'capabilities':{'alwaysMatch':{'browserName':'chrome','goog:chromeOptions':options}}})
+                resp=wd.post('/session',timeout=60,json={'capabilities':{'alwaysMatch':{'browserName':'chrome','goog:chromeOptions':options}}})
                 session='/session/'+resp.raise_for_status().json()['value']['sessionId']
                 def post(path,data):
                     resp=wd.post(session+path,json=data)
