@@ -2308,7 +2308,7 @@ test('beta feedback preserves form contents after a server error',async()=>{
 test('UX release: clearly labelled 2026-12-01 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
  assert.match(html,/Messagerie et notifications par sujet · 1er décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-examen-20261201'));
+ assert.ok(html.includes('/assets/app.js?v=ucp-suivi-artisan-20261201'));
  assert.ok(html.includes('/assets/style.css?v=ucp-notifications-20261201'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
@@ -2994,6 +2994,53 @@ test('a concurrent candidate decision can be refreshed from the confirmation wit
   savedButton(w,'Actualiser les candidatures','#dialog').click();await tick();
   assert.equal(d.querySelector('#dialog').open,false);assert.match(d.activeElement.textContent,/Toutes les candidatures ont été traitées/);
   savedButton(w,'Voir toutes les candidatures','#view').click();assert.match(d.querySelector('#candidate-52').textContent,/Retirée/);
+  assert.equal(x.calls.filter(c=>c.method==='POST').length,1);
+ }finally{x.close()}
+});
+
+test('professional can distinguish available and blocked chats and return to the filtered team',async()=>{
+ const base={status:'accepted',town:'Toulouse',project_status:'selected',trade:'plomberie',linked_profile_id:5,linked_artisan_alias:'Équipe un'};
+ const items=[{...base,id:12,title:'Cuisine',conversation_state:'available'},{...base,id:13,title:'Annexe',conversation_state:'linked_inactive'},
+  {...base,id:14,title:'Clos',project_status:'closed',conversation_state:'closed'},{...base,id:15,title:'Attente',status:'pending'}];
+ const x=await boot({'/api/session':{id:2,name:'Pro',role:'professional',csrf:'test'},
+  '/api/my-applications':{items},'/api/conversations':{items:[{application_id:12,title:'Cuisine',peer:'Camille'}]},
+  '/api/conversations/12/messages?limit=40':{items:[]}},null,'http://localhost:8765/professionnel#applications');
+ try{
+  const w=x.w,d=w.document;
+  const select=(name,value)=>{const s=d.querySelector('[name='+name+']');s.value=value;s.dispatchEvent(new w.Event('change'))};
+  select('application_member','5');select('application_status','chat_blocked');
+  assert.deepEqual([...d.querySelectorAll('[id^=application-]')].filter(n=>n.matches('.panel')).map(n=>n.id),['application-13']);
+  assert.ok(savedButton(w,'Voir le profil dans Mon entreprise','#application-13'));
+  select('application_status','chat_ready');input(w,'[name=application_search]','cuis');
+  savedButton(w,'Ouvrir mes messages','#application-12').click();await tick();
+  savedButton(w,'← Revenir à mes candidatures','#view').click();await tick();
+  assert.equal(d.activeElement.id,'application-12');
+  for(const [name,value] of [['application_member','5'],['application_search','cuis'],['application_status','chat_ready']])
+   assert.equal(d.querySelector('[name='+name+']').value,value);
+ }finally{x.close()}
+});
+
+for(const conflict of [false,true])test('withdrawal preserves the filtered list after '+(conflict?'a concurrent selection':'a confirmed withdrawal'),async()=>{
+ let status='pending';
+ const x=await boot({'/api/session':{id:2,name:'Pro',role:'professional',csrf:'test'},
+  '/api/my-applications':()=>({items:[{id:41,title:'Toiture',linked_profile_id:9,linked_artisan_alias:'Équipe zinc',town:'Toulouse',trade:'plomberie',status,project_status:'open'}]}),
+  'POST /api/applications/41/withdraw':()=>{status=conflict?'accepted':'withdrawn';return conflict?{status:409,data:{detail:'Candidature déjà traitée'}}:{ok:true}}
+ },null,'http://localhost:8765/professionnel#applications');
+ try{
+  const w=x.w,d=w.document;
+  const s=d.querySelector('[name=application_status]');s.value='pending';s.dispatchEvent(new w.Event('change'));
+  input(w,'[name=application_search]','zinc');
+  savedButton(w,'Retirer ma candidature','#application-41').click();
+  assert.match(d.querySelector('#dialog-content').textContent,/Toiture.*Équipe zinc/);
+  assert.equal(x.calls.some(c=>c.method==='POST'),false);
+  savedButton(w,'Confirmer','#dialog').click();await tick();
+  if(conflict){
+   assert.equal(savedButton(w,'Confirmer','#dialog').disabled,true);
+   assert.match(d.querySelector('#dialog [role=alert]').textContent,/déjà traitée/);
+   savedButton(w,'Actualiser le suivi','#dialog').click();await tick();
+  }
+  assert.equal(d.querySelector('#dialog').open,false);assert.equal(d.querySelector('#application-41'),null);
+  assert.equal(d.querySelector('[name=application_status]').value,'pending');assert.equal(d.querySelector('[name=application_search]').value,'zinc');
   assert.equal(x.calls.filter(c=>c.method==='POST').length,1);
  }finally{x.close()}
 });

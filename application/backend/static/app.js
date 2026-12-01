@@ -76,7 +76,7 @@ async function go(v,options={}){
  const token=renderEpoch+1;
  const conversationId=v==='conversations'?options.conversationId:null;
  const applicationId=v==='applications'?options.applicationId:null;
- await render({conversationId,applicationId,memberId:options.memberId,applicationFilters:options.applicationFilters,fromNotice:options.fromNotice===true});
+ await render({conversationId,applicationId,returnApplicationId:options.returnApplicationId,memberId:options.memberId,applicationFilters:options.applicationFilters,fromNotice:options.fromNotice===true});
  if(token===renderEpoch){
   const chatHeading=conversationId&&$('#view .chat h3');
   const application=applicationId&&document.getElementById('application-'+applicationId);
@@ -1299,7 +1299,7 @@ async function renderApplications(n,{applicationId,memberId,fromNotice,applicati
  const memberSelect=member.querySelector('select');
  const requestedMember=applicationFilters?.member??String(memberId||'all');
  memberSelect.value=requestedMember==='individual'||memberOptions.has(requestedMember)?requestedMember:'all';
- const filter=field('Afficher les candidatures','application_status','select',{required:false,options:{all:'Toutes',pending:'En attente',accepted:'Sélectionnées · projet non clôturé',rejected:'Non retenues',withdrawn:'Retirées',closed:'Projets terminés',cancelled:'Projets annulés',suspended:'Projets suspendus'}});
+ const filter=field('Afficher les candidatures','application_status','select',{required:false,options:{all:'Toutes',pending:'En attente',accepted:'Sélectionnées · projet non clôturé',chat_ready:'Sélectionnées · messagerie accessible',chat_blocked:'Sélectionnées · messagerie indisponible',rejected:'Non retenues',withdrawn:'Retirées',closed:'Projets terminés',cancelled:'Projets annulés',suspended:'Projets suspendus'}});
  const selectedFilter=['pending','accepted','closed'].includes(appState.applicationFilter)?appState.applicationFilter:'all';
  const statusSelect=filter.querySelector('select');
  statusSelect.value=[...statusSelect.options].some(o=>o.value===applicationFilters?.status)?applicationFilters.status:selectedFilter;
@@ -1333,8 +1333,10 @@ async function renderApplications(n,{applicationId,memberId,fromNotice,applicati
    control.querySelector('strong').textContent=profileItems.filter(statFilters[status]).length;
   }
   const terms=normalize(input.value.trim()).split(/\s+/).filter(Boolean);
+  const chatStatus=a=>a.status==='accepted'&&a.project_status!=='closed'?
+   (a.conversation_state==='available'?'chat_ready':'chat_blocked'):null;
   const byStatus=profileItems.filter(a=>value==='all'||(value==='closed'&&a.project_status==='closed')||
-   (value==='cancelled'&&a.project_cancelled)||(value==='suspended'&&a.project_suspended)||(a.status===value&&(!['pending','accepted'].includes(value)||a.project_status!=='closed')));
+   (chatStatus(a)===value)||(value==='cancelled'&&a.project_cancelled)||(value==='suspended'&&a.project_suspended)||(a.status===value&&(!['pending','accepted'].includes(value)||a.project_status!=='closed')));
   const visible=byStatus.filter(a=>{
    const description=normalize([a.title,a.town,trades[a.trade]||a.trade,a.linked_artisan_alias].filter(Boolean).join(' '));
    return terms.every(term=>description.includes(term));
@@ -1355,19 +1357,46 @@ async function renderApplications(n,{applicationId,memberId,fromNotice,applicati
    if(a.linked_artisan_alias)card.append(el('p',{class:'small',text:'Candidature pour le profil lié « '+a.linked_artisan_alias+' »'}));
    if(a.submitted_at)card.append(el('p',{class:'small muted',text:'Envoyée le '+new Date(a.submitted_at).toLocaleString('fr-FR')}));
    if(a.status==='pending'||a.status==='accepted'||state==='closed')card.append(el('p',{class:'hint',text:a.project_cancelled?'Projet annulé par le demandeur. Les échanges sont fermés.':explanations[state]||explanations.unavailable}));
+   const currentFilters=()=>({member:memberSelect.value,status:statusSelect.value,query:input.value});
    if(a.viewable_project_id)card.append(button('Relire l’annonce',()=>projectDetail({id:a.viewable_project_id},{
-    applicationFilters:{member:memberSelect.value,status:statusSelect.value,query:input.value}
+    applicationFilters:currentFilters()
    }),'outline'));
-   if(a.status==='pending')card.append(button('Retirer ma candidature',()=>ask('Retirer cette candidature ?','Elle ne pourra pas être renvoyée sur ce projet dans ce laboratoire.',()=>api('/applications/'+a.id+'/withdraw',{method:'POST'}))));
+   if(a.status==='pending')card.append(button('Retirer ma candidature',()=>{
+    const filters=currentFilters();
+    const reload=()=>go('applications',{applicationId:a.id,applicationFilters:filters});
+    const notice=el('p',{role:'alert',class:'status-note',hidden:true});
+    const refresh=button('Actualiser le suivi',()=>{if(!acting){$('#dialog').close();reload()}});
+    refresh.hidden=true;
+    ask('Retirer votre candidature pour « '+a.title+' » ?',
+     (a.linked_artisan_alias?'Profil concerné : '+a.linked_artisan_alias+'. ':'')+
+     'Le demandeur sera informé. Vous pourrez retrouver la candidature dans « Retirées ». Vous ne pourrez plus candidater à ce chantier.',
+     async()=>{
+      try{return await api('/applications/'+a.id+'/withdraw',{method:'POST'})}
+      catch(error){
+       if(notice.isConnected&&!error.stale){
+        notice.textContent=error.message;notice.hidden=false;refresh.hidden=false;
+        if([403,404,409].includes(error.status))$('#dialog-content .primary').disabled=true;
+       }
+       throw error;
+      }
+     },'Candidature retirée.',reload);
+    $('#dialog-content').append(notice,refresh);
+   }));
+
+   if(a.status==='accepted'&&state==='linked_inactive')card.append(button('Voir le profil dans Mon entreprise',()=>go('enterprise'),'link'));
+   if(a.status==='accepted'&&['test_access_required','unavailable'].includes(state))card.append(button('Contacter l’assistance',()=>go('support'),'link'));
    if(a.status==='accepted'&&state==='project_suspended')card.append(button('Signaler cet échange',()=>report('conversation',a.id),'link'));
-   if(a.status==='accepted'&&['available','linked_inactive','test_access_required'].includes(state))card.append(button(state==='available'?'Ouvrir mes messages':'Consulter l’état de mes échanges',()=>go('conversations',{conversationId:a.id}),'secondary'));
+   if(a.status==='accepted'&&['available','linked_inactive','test_access_required'].includes(state))card.append(button(state==='available'?'Ouvrir mes messages':'Consulter l’état de mes échanges',()=>go('conversations',{conversationId:a.id,returnApplicationId:a.id,applicationFilters:currentFilters()}),'secondary'));
    list.append(card);
   }
  }
  memberSelect.addEventListener('change',draw);input.addEventListener('input',draw);
  filter.querySelector('select').addEventListener('change',draw);draw();
 }
-async function renderConversations(n,{conversationId}={}){
+async function renderConversations(n,{conversationId,returnApplicationId,applicationFilters}={}){
+ if(appState.user.role==='professional'&&returnApplicationId&&returnApplicationId===conversationId){
+  n.append(button('← Revenir à mes candidatures',()=>go('applications',{applicationId:returnApplicationId,applicationFilters}),'link'));
+ }
  const epoch=renderEpoch;
  n.append(heading('Vos échanges, au même endroit.','Les conversations sont privées et liées à une candidature sélectionnée. Le serveur vérifie les droits à chaque ouverture et à chaque envoi.'));
  const items=(await api('/conversations')).items;
@@ -2017,6 +2046,7 @@ $('#release-notes').addEventListener('click',()=>{
  const details=el('div',{class:'release-notes-dialog'},
   el('p',{text:'Mise à jour du 1er décembre 2026.'}),
   el('ul',{},
+   el('li',{text:'Mes candidatures : filtrez les sélections par accès à la messagerie et retrouvez vos filtres après un échange ou un retrait.'}),
    el('li',{text:'Mes projets : ouvrez directement les candidatures en attente et poursuivez leur examen sur le même chantier après un refus.'}),
    el('li',{text:'Candidatures : choisissez un artisan depuis le comparatif et retrouvez le profil retenu dans la conversation.'}),
    el('li',{text:'Entreprise : choisissez les métiers de vos artisans par leur nom et consultez les candidatures de chaque profil depuis Mon entreprise.'}),

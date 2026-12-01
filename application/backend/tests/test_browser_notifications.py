@@ -101,6 +101,18 @@ def test_browser_notification_to_chantier_on_phone_and_desktop(setup):
                     assert script("return document.querySelector('.chat-compose textarea').value")==draft
                     assert script("return document.querySelectorAll('.chat-log .bubble').length")==2
                     assert script('return document.documentElement.scrollWidth <= innerWidth')
+                    if role=='pro':
+                        post('/url',{'url':base+'/professionnel#applications'})
+                        wait_for(lambda:script("return !!document.querySelector('[name=application_status]')"))
+                        script("const s=document.querySelector('[name=application_status]');s.value='chat_ready';s.dispatchEvent(new Event('change'))")
+                        script("const q=document.querySelector('[name=application_search]');q.value='installation';q.dispatchEvent(new Event('input'))")
+                        click('Ouvrir mes messages')
+                        wait_for(lambda:script("return document.querySelectorAll('.chat-log .bubble').length===2"))
+                        click('← Revenir à mes candidatures')
+                        wait_for(lambda:script(f"return document.activeElement.id==='application-{aid}'"))
+                        assert script("return document.querySelector('[name=application_status]').value")=='chat_ready'
+                        assert script("return document.querySelector('[name=application_search]').value")=='installation'
+                        assert script('return document.documentElement.scrollWidth <= innerWidth')
                     if role=='requester':
                         # Compare an individual application with a managed team on a fresh project.
                         second=project(v)
