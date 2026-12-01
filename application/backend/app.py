@@ -271,6 +271,27 @@ NOTIFICATION_TYPES = {
     'linked_conversation_changed': 'Le profil lié à votre échange a été réactivé. La disponibilité du chat dépend encore des autres autorisations et de l’état du projet.',
 }
 
+NoticeTopic = Literal['projects','messages','support','account']
+NOTICE_TOPICS = {
+    'projects': ('new_application','application_accepted','application_rejected','application_withdrawn',
+                 'project_closed','project_cancelled','project_suspended','project_resumed','project_updated',
+                 'project_intake_paused','project_intake_resumed'),
+    'messages': ('new_message','linked_conversation_paused','linked_conversation_changed'),
+    'support': ('support_resolved','report_resolved'),
+    'account': ('profile_test_authorized','profile_review_required','profile_test_suspended',
+                'test_access_activated','test_access_revoked','account_suspended','account_restored',
+                'linked_profile_paused','linked_profile_resumed'),
+}
+
+
+def notification_scope(owner,topic):
+    if topic is None:
+        return 'recipient_id=?',[owner]
+    events=NOTICE_TOPICS[topic]
+    placeholders=','.join('?' for _ in events)
+    return f'recipient_id=? AND event_type IN ({placeholders})',[owner,*events]
+
+
 def queue_notice(connection, recipient_id, event_type, entity_id):
     """Internal-only notice. No SMTP, no push service, no personal data in text."""
     if event_type not in NOTIFICATION_TYPES:
@@ -319,10 +340,19 @@ def authenticated_db(user,write=False):
             c.rollback()
             raise
 
+def notification_counts(c,owner,topic):
+    total=c.execute('SELECT COUNT(*) FROM notifications WHERE recipient_id=? AND read_at IS NULL',(owner,)).fetchone()[0]
+    if topic is None:
+        return {'unread':total}
+    where,params=notification_scope(owner,topic)
+    scoped=c.execute('SELECT COUNT(*) FROM notifications WHERE '+where+' AND read_at IS NULL',params).fetchone()[0]
+    return {'unread':total,'topic_unread':scoped}
+
+
 @app.get('/api/notifications')
-def list_notifications(user=Depends(get_user),before_id:Annotated[int|None,Query(ge=1)]=None,unread_only:bool=False):
+def list_notifications(user=Depends(get_user),before_id:Annotated[int|None,Query(ge=1)]=None,unread_only:bool=False,topic:NoticeTopic|None=None):
     with authenticated_db(user,write=False) as c:
-        where='recipient_id=?';params=[user['id']]
+        where,params=notification_scope(user['id'],topic)
         if before_id is not None:where+=' AND id<?';params.append(before_id)
         if unread_only:where+=' AND read_at IS NULL'
         # Some historical events store a project ID, others an application ID.
@@ -344,27 +374,33 @@ def list_notifications(user=Depends(get_user),before_id:Annotated[int|None,Query
                 END AS target_application_id, NULL AS target_project_id"""
         records=c.execute('SELECT id,event_type,entity_id,created_at,read_at,'+target+
                           ' FROM notifications n WHERE '+where+' ORDER BY id DESC LIMIT 51',tuple(params)).fetchall()
-        unread=c.execute('SELECT COUNT(*) FROM notifications WHERE recipient_id=? AND read_at IS NULL',(user['id'],)).fetchone()[0]
+        counts=notification_counts(c,user['id'],topic)
     page=records[:50]
-    return {'unread':unread,'items':[dict(r)|{'message':NOTIFICATION_TYPES[r['event_type']]} for r in page],
+    return {**counts,'items':[dict(r)|{'message':NOTIFICATION_TYPES[r['event_type']]} for r in page],
             'next_before_id':page[-1]['id'] if len(records)>50 else None,
             'channel':'LAB_LOCAL_ONLY'}  # Historical API label; delivery is internal only, also on staging.
 
 @app.post('/api/notifications/{notification_id}/read')
-def mark_notification_read(notification_id:int,user=Depends(get_user)):
+def mark_notification_read(notification_id:int,user=Depends(get_user),topic:NoticeTopic|None=None):
     with authenticated_db(user,write=True) as c:
         row=c.execute('SELECT read_at FROM notifications WHERE id=? AND recipient_id=?',(notification_id,user['id'])).fetchone()
         if row is None:error(404,'Notification introuvable')
         read_at=row['read_at'] or now()
         if row['read_at'] is None:c.execute('UPDATE notifications SET read_at=? WHERE id=? AND recipient_id=?',(read_at,notification_id,user['id']))
-        unread=c.execute('SELECT COUNT(*) FROM notifications WHERE recipient_id=? AND read_at IS NULL',(user['id'],)).fetchone()[0]
-    return {'ok':True,'read_at':read_at,'unread':unread}
+        counts=notification_counts(c,user['id'],topic)
+    return {'ok':True,'read_at':read_at,**counts}
 
 @app.post('/api/notifications/read-all')
-def mark_all_notifications_read(user=Depends(get_user)):
+def mark_all_notifications_read(user=Depends(get_user),topic:NoticeTopic|None=None,
+                                through_id:Annotated[int|None,Query(ge=1,le=9223372036854775807)]=None):
     with authenticated_db(user,write=True) as c:
-        result=c.execute('UPDATE notifications SET read_at=? WHERE recipient_id=? AND read_at IS NULL',(now(),user['id']))
-    return {'ok':True,'count':result.rowcount,'unread':0}
+        where,params=notification_scope(user['id'],topic)
+        if through_id is not None:
+            where+=' AND id<=?'
+            params.append(through_id)
+        result=c.execute('UPDATE notifications SET read_at=? WHERE '+where+' AND read_at IS NULL',(now(),*params))
+        counts=notification_counts(c,user['id'],topic)
+    return {'ok':True,'count':result.rowcount,**counts}
 
 
 def require(role):

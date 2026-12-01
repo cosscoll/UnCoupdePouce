@@ -1607,11 +1607,19 @@ async function renderNotifications(n){
  n.append(heading('Votre actualité UCP.','Retrouvez les candidatures, sélections, messages et réponses de l’assistance.'));
  const count=el('p',{class:'status-note','aria-live':'polite',text:'Chargement du compteur…'});
  const filter=field('Afficher les notifications','notification_filter','select',{required:false,options:{all:'Toutes',unread:'Non lues'}}),select=filter.querySelector('select');
+ const topics={all:'Tous les sujets',projects:'Chantiers et candidatures',messages:'Messagerie',support:'Assistance',account:'Compte et accès'};
+ const topicField=field('Sujet','notification_topic','select',{required:false,options:topics}),topic=topicField.querySelector('select');
  const applied=el('p',{class:'hint'}),status=el('p',{class:'hint',role:'status',hidden:true}),list=el('div'),more=el('div');
- let cursor=null,requestEpoch=0,appliedFilter='all',readers=new Map();
- const markAll=button('Tout marquer comme lu',async()=>{const result=await action(()=>api('/notifications/read-all',{method:'POST'}));if(result&&valid())await load(true)});markAll.disabled=true;
- n.append(count,el('div',{class:'row'},filter,button('Actualiser',()=>load(true)),markAll),applied,status,list,more);
- function counter(value){count.textContent=value+' notification(s) non lue(s)';markAll.disabled=value===0}
+ let cursor=null,requestEpoch=0,appliedFilter='all',appliedTopic='all',firstId=null,readers=new Map();
+ const markAll=button('Tout marquer comme lu',async()=>{if(markAll.disabled||topic.value!==appliedTopic)return;
+  const suffix=appliedTopic==='all'?'':'?topic='+appliedTopic+'&through_id='+firstId;
+  const result=await action(()=>api('/notifications/read-all'+suffix,{method:'POST'}));if(result&&valid())await load(true)});markAll.disabled=true;
+ n.append(count,el('div',{class:'row'},filter,topicField,button('Actualiser',()=>load(true)),markAll),applied,status,list,more);
+ function counter(value,scoped){
+  const filtered=appliedTopic!=='all';
+  count.textContent=value+' notification(s) non lue(s) au total'+(filtered?' · '+scoped+' pour ce sujet':'');
+  markAll.disabled=value===0||(filtered&&(!firstId||!scoped));
+ }
  function empty(){if(!readers.size&&!list.querySelector('.notification-empty'))list.append(el('p',{class:'notification-empty muted',text:'Aucune notification dans cette page.'}))}
  function add(note){
   if(readers.has(note.id))return;
@@ -1621,9 +1629,9 @@ async function renderNotifications(n){
   if(shortcut)card.append(shortcut);
   let done=!!note.read_at;const read=button('Marquer comme lue',async()=>{
    if(done||!valid())return;
-   const result=await action(()=>api('/notifications/'+note.id+'/read',{method:'POST'}));
+   const result=await action(()=>api('/notifications/'+note.id+'/read'+(appliedTopic==='all'?'':'?topic='+appliedTopic),{method:'POST'}));
    if(!result||!valid()||readers.get(note.id)!==finishRead)return;
-   finishRead();if(Number.isInteger(result.unread))counter(result.unread);empty();
+   finishRead();if(Number.isInteger(result.unread))counter(result.unread,result.topic_unread);empty();
   });
   read.setAttribute('aria-label','Marquer comme lue : '+note.message);
   function finishRead(){done=true;read.remove();flag.textContent='Lue';flag.className='chip';if(appliedFilter==='unread'){card.remove();readers.delete(note.id)}}
@@ -1632,16 +1640,19 @@ async function renderNotifications(n){
  async function load(reset){
   if(!valid())return false;
   if(!reset&&!cursor)return false;
-  if(!reset&&select.value!==appliedFilter)return load(true);
-  const token=++requestEpoch,choice=select.value;
-  const query=new URLSearchParams();if(choice==='unread')query.set('unread_only','true');if(!reset)query.set('before_id',cursor);
+  if(!reset&&(select.value!==appliedFilter||topic.value!==appliedTopic))return load(true);
+  const token=++requestEpoch,choice=select.value,subject=topic.value;markAll.disabled=true;
+  const query=new URLSearchParams();if(choice==='unread')query.set('unread_only','true');if(subject!=='all')query.set('topic',subject);if(!reset)query.set('before_id',cursor);
   status.hidden=false;status.textContent='Chargement des notifications…';clear(more);
   try{
    const encoded=query.toString();const data=await api('/notifications'+(encoded?'?'+encoded:''));if(!valid()||token!==requestEpoch)return false;
-   if(!Array.isArray(data.items)||!Number.isInteger(data.unread))throw Error('Réponse de notifications incomplète');
-   if(reset){clear(list);readers=new Map()}list.querySelector('.notification-empty')?.remove();
-   appliedFilter=choice;applied.textContent=choice==='unread'?'Affichage : notifications non lues.':'Affichage : toutes les notifications.';
-   counter(data.unread);for(const note of data.items)add(note);cursor=data.next_before_id||null;empty();status.hidden=true;
+   if(!Array.isArray(data.items)||!Number.isInteger(data.unread)||(subject!=='all'&&!Number.isInteger(data.topic_unread)))throw Error('Réponse de notifications incomplète');
+   if(reset){clear(list);readers=new Map();firstId=data.items[0]?.id||null}list.querySelector('.notification-empty')?.remove();
+   appliedFilter=choice;appliedTopic=subject;
+   markAll.textContent=subject==='all'?'Tout marquer comme lu':'Marquer comme lu · '+topics[subject];
+   applied.textContent=choice==='unread'?'Affichage : notifications non lues.':'Affichage : toutes les notifications.';
+   if(subject!=='all')applied.textContent+=' Sujet : '+topics[subject]+'.';
+   counter(data.unread,data.topic_unread);for(const note of data.items)add(note);cursor=data.next_before_id||null;empty();status.hidden=true;
    if(cursor)more.append(button('Voir les notifications plus anciennes',()=>load(false)));
    return {ok:true};
   }catch(e){
@@ -1650,7 +1661,7 @@ async function renderNotifications(n){
    more.append(button('Réessayer le chargement',()=>load(reset)));return false;
   }
  }
- select.addEventListener('change',()=>load(true));await load(true);
+ select.addEventListener('change',()=>load(true));topic.addEventListener('change',()=>load(true));await load(true);
 }
 function betaProfileStatus(p){
  if(!p.approved)return 'review';
@@ -1907,6 +1918,7 @@ $('#release-notes').addEventListener('click',()=>{
    el('li',{text:'Depuis les notifications et les tableaux de bord, ouvrez la candidature concernée. Dans Mes candidatures, combinez un statut avec le nom du chantier, la ville, le métier ou le nom de l’artisan.'}),
    el('li',{text:'Accueil particulier : une prochaine étape adaptée à vos annonces, brouillons ou conversations. Les statistiques sont dans « Voir toute mon activité ».'}),
    el('li',{text:'Accueil professionnel : accès direct aux chantiers et à l’action prioritaire selon votre profil et vos candidatures.'}),
+   el('li',{text:'Notifications : filtrez par sujet et marquez un seul sujet comme lu. Les nouvelles alertes arrivées depuis le chargement restent à lire.'}),
    el('li',{text:'Messagerie privée : retrouvez les 40 derniers messages, remontez les échanges précédents et conservez votre saisie quand vous changez de conversation dans cette rubrique.'}),
    el('li',{text:'Menu professionnel : quatre rubriques principales ; favoris, entreprise, compte et autres fonctions dans « Mon activité et réglages ».'}),
    el('li',{text:'Recherche : filtres particuliers et professionnels séparés ; métier et commune visibles en premier pour les professionnels.'}),

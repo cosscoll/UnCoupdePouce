@@ -2306,8 +2306,8 @@ test('beta feedback preserves form contents after a server error',async()=>{
 
 test('UX release: clearly labelled 2026-12-01 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
- assert.match(html,/Historique et brouillons de messagerie · 1er décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-messagerie-20261201'));
+ assert.match(html,/Messagerie et notifications par sujet · 1er décembre 2026/);
+ assert.ok(html.includes('/assets/app.js?v=ucp-notifications-20261201'));
  for(const name of ['style.css','analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
  }
@@ -2861,6 +2861,29 @@ test('confirmation of an in-flight message preserves the following draft',async(
   await tick();input(w,'.chat-compose textarea','Deuxième message');
   confirm({id:9});await tick();
   assert.equal(holder.querySelector('textarea').value,'Deuxième message');
+  assert.equal(x.calls.filter(c=>c.method==='POST').length,1);
+ }finally{x.close()}
+});
+
+test('notification topic selection scopes the counter, bulk action and unread filter',async()=>{
+ const note={id:19,event_type:'new_message',message:'Message du chantier',created_at:'2026-12-01'};
+ let marked=false;
+ const x=await boot({
+  '/api/notifications':{unread:3,items:[note]},
+  '/api/notifications?topic=messages':{unread:3,topic_unread:1,items:[note]},
+  '/api/notifications?unread_only=true&topic=messages':()=>({unread:marked?2:3,topic_unread:marked?0:1,items:marked?[]:[note]}),
+  'POST /api/notifications/read-all?topic=messages&through_id=19':()=>{marked=true;return {ok:true}}
+ });
+ try{
+  await x.w.go('notifications');
+  const w=x.w,d=w.document;
+  for(const [name,value] of [['notification_topic','messages'],['notification_filter','unread']]){
+   const select=d.querySelector('[name='+name+']');select.value=value;select.dispatchEvent(new w.Event('change'));await tick();
+  }
+  assert.match(d.querySelector('#view').textContent,/3 notification.*1 pour ce sujet/);
+  const mark=savedButton(w,'Marquer comme lu · Messagerie','#view');mark.click();await tick();await tick();
+  assert.ok(mark.disabled);assert.equal(d.querySelectorAll('#view article').length,0);
+  assert.match(d.querySelector('#view').textContent,/2 notification.*0 pour ce sujet/);
   assert.equal(x.calls.filter(c=>c.method==='POST').length,1);
  }finally{x.close()}
 });

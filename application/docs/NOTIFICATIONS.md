@@ -100,3 +100,16 @@ que la candidature garde son état et que les échanges restent soumis aux droit
 en cours. Le changement, les notices et le journal partagent une transaction ;
 un doublon ou une révision périmée ne produit aucune notice. Voir
 [PAUSE_CANDIDATURES.md](PAUSE_CANDIDATURES.md).
+
+## Tri par sujet
+
+Dans les deux espaces, le sujet peut être combiné avec le filtre « Non lues ».
+Le centre distingue les chantiers et candidatures, la messagerie, l’assistance et
+le compte. Le compteur affiche le total du compte et les non lues du sujet,
+y compris celles des pages précédentes.
+
+Pour un sujet sélectionné, la lecture groupée concerne toutes ses notifications
+jusqu’au premier identifiant de la page la plus récente chargée. Les alertes
+arrivées depuis et les autres sujets restent à lire. Une actualisation permet
+de voir les nouveaux éléments. Sans sujet, la commande historique « Tout
+marquer comme lu » continue de concerner tout le compte.

@@ -80,3 +80,36 @@ def test_notification_targets_follow_the_event_type_and_record_owner(setup):
     assert [n['target_application_id'] for n in notices[:3]]==[None,aid,aid]
     assert v['other'].get('/api/notifications').json()['items'][0]['target_project_id'] is None
     assert v['intruder'].get('/api/notifications').json()['items'][0]['target_application_id'] is None
+
+
+def test_topics_cover_all_events_and_preserve_unseen_and_other_accounts(setup):
+    v=setup
+    mod=v['mod']
+    events=[event for group in mod.NOTICE_TOPICS.values() for event in group]
+    assert sorted(events)==sorted(mod.NOTIFICATION_TYPES)
+    owner=v['requester']
+    owner.headers['x-ucp-csrf']=v['rcsrf']
+    with mod.connect() as db:
+        for i in range(52):
+            mod.queue_notice(db,v['rid'],'new_message',i+1)
+        mod.queue_notice(db,v['rid'],'report_resolved',123)
+        mod.queue_notice(db,v['oid'],'new_message',234)
+    route='/api/notifications'
+    params={'topic':'messages','unread_only':True}
+    page=owner.get(route,params=params).json()
+    assert (page['unread'],page['topic_unread'],len(page['items']))==(53,52,50)
+    cutoff=page['items'][0]['id']
+    older=owner.get(route,params=dict(params,before_id=page['next_before_id'])).json()
+    assert len(older['items'])==2 and older['next_before_id'] is None
+    with mod.connect() as db:
+        mod.queue_notice(db,v['rid'],'new_message',345)
+    assert owner.post(route+'/read-all?topic=missing').status_code==422
+    write={'topic':'messages','through_id':cutoff}
+    assert owner.post(route+'/read-all',params=write).json()=={'ok':True,'count':52,'unread':2,'topic_unread':1}
+    assert owner.post(route+'/read-all',params=write).json()['count']==0
+    remaining=owner.get(route,params=params).json()['items']
+    assert [row['entity_id'] for row in remaining]==[345]
+    read=owner.post(f"{route}/{remaining[0]['id']}/read?topic=messages").json()
+    assert read['unread']==1 and read['topic_unread']==0
+    assert owner.get(route+'?topic=support').json()['topic_unread']==1
+    assert v['other'].get(route+'?topic=messages').json()['topic_unread']==1
