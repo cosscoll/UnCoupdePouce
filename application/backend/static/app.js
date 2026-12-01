@@ -1019,22 +1019,37 @@ function candidateFacts(a){
 function renderCandidateCards(box,apps,projectId,suspended,canOpenExchange,projectTitle,reviewPending=false){
   const nameOf=a=>a.linked_artisan_alias?a.professional_name+' · '+a.linked_artisan_alias:a.professional_name;
   const selectable=a=>a.status==='pending'&&!suspended&&a.eligible_for_selection!==false;
-  function choose(a,back){
-   if(!selectable(a))return;
+  function confirmDecision(a,decision,back){
+   const accept=decision==='accept';
+   if(a.status!=='pending'||suspended||(accept&&!selectable(a)))return;
    const failure=el('p',{class:'status-note',role:'alert',hidden:true});
-   ask('Choisir '+nameOf(a)+' ?', (projectTitle?'Chantier : '+projectTitle+'. ':'')+
-    'Les autres candidatures en attente seront refusées. Après confirmation, vous pourrez consulter l’échange de ce projet. L’envoi dépend des droits de messagerie du professionnel.',
+   const review=()=>projectDetail({id:projectId},{reviewPending:true});
+   const reload=button('Actualiser les candidatures',()=>{
+    if(acting)return;
+    $('#dialog').close();review();
+   });
+   reload.hidden=true;
+   const context=projectTitle?'Chantier : '+projectTitle+'. ':'';
+   ask((accept?'Choisir ':'Ne pas retenir ')+nameOf(a)+' ?',context+(accept?
+    'Les autres candidatures en attente seront refusées. Après confirmation, vous pourrez consulter l’échange de ce projet. L’envoi dépend des droits de messagerie du professionnel.':
+    'Le professionnel retrouvera ce statut dans son espace.'),
     async()=>{
-     failure.hidden=true;
      try{
-      const r=await api('/applications/'+a.id+'/accept',{method:'POST'});UCPAnalytics.track('match_confirmed');return r;
+      const result=await api('/applications/'+a.id+'/'+decision,{method:'POST'});
+      if(accept)UCPAnalytics.track('match_confirmed');
+      return result;
      }catch(error){
-      if(failure.isConnected&&!error.stale){failure.textContent=error.message;failure.hidden=false}
+      if(failure.isConnected&&!error.stale){
+       failure.textContent=error.message;failure.hidden=false;reload.hidden=!projectId;
+       if(projectId&&[403,404,409].includes(error.status)){
+        const submit=$('#dialog-content .primary');if(submit)submit.disabled=true;
+       }
+      }
       throw error;
      }
-    },
-    'Professionnel sélectionné.',()=>go('conversations',{conversationId:a.id}));
-   $('#dialog-content').append(failure);
+    },accept?'Professionnel sélectionné.':'Candidature non retenue.',
+    accept?()=>go('conversations',{conversationId:a.id}):projectId?review:null);
+   $('#dialog-content').append(failure,reload);
    if(back)$('#dialog-content').append(button('Revenir au comparatif',()=>{if(!acting)back()},'link'));
   }
   const chosen=new Set(),checks=[];
@@ -1048,7 +1063,7 @@ function renderCandidateCards(box,apps,projectId,suspended,canOpenExchange,proje
      const cards=el('div',{class:'candidate-comparison'},...selection.map((a,i)=>el('article',{class:'comparison-card'},
       el('h4',{text:a.professional_name}),a.linked_artisan_alias?el('p',{text:'Profil lié : '+a.linked_artisan_alias}):null,
       candidateFacts(a),data[i]?showcaseContent(data[i],{projectId,applicationId:a.id}):null,
-      selectable(a)?button('Choisir '+nameOf(a),()=>choose(a,showComparison),'primary'):null)));
+      selectable(a)?button('Choisir '+nameOf(a),()=>confirmDecision(a,'accept',showComparison),'primary'):null)));
      showDialog('Comparer les candidatures',el('div',{},el('p',{class:'hint',text:'Comparez les métiers, les communes et les réalisations effectivement renseignées. Identités, assurances, avis et justificatifs : aucune vérification réelle disponible dans cette préproduction.'}),cards));
     }
     showComparison();
@@ -1092,11 +1107,8 @@ function renderCandidateCards(box,apps,projectId,suspended,canOpenExchange,proje
       item.append(el('label',{class:'candidate-choice'},check,'Ajouter au comparatif'));
     }
     if(a.status==='pending'&&!suspended){
-      const select=selectable(a)?button('Choisir ce professionnel',()=>choose(a),'primary'):el('p',{class:'hint',text:'Cette candidature ne peut pas être sélectionnée actuellement.'});
-      item.append(el('div',{class:'row'},select,button('Ne pas retenir',()=>ask(
-       'Ne pas retenir '+nameOf(a)+' ?', (projectTitle?'Chantier : '+projectTitle+'. ':'')+'Le professionnel retrouvera ce statut dans son espace.',
-       ()=>api('/applications/'+a.id+'/reject',{method:'POST'}),'Candidature non retenue.',
-       projectId?()=>projectDetail({id:projectId},{reviewPending:true}):null))));
+      const select=selectable(a)?button('Choisir ce professionnel',()=>confirmDecision(a,'accept'),'primary'):el('p',{class:'hint',text:'Cette candidature ne peut pas être sélectionnée actuellement.'});
+      item.append(el('div',{class:'row'},select,button('Ne pas retenir',()=>confirmDecision(a,'reject'))));
     }
     if(a.status==='accepted'&&canOpenExchange)item.append(button('Voir l’échange',()=>go('conversations',{conversationId:a.id}),'secondary'));
     if(projectId)item.append(button('Voir sa présentation',()=>openCandidateShowcase(projectId,a)));

@@ -2977,3 +2977,23 @@ test('requester review queue stays on the chantier after a refusal and keeps the
   assert.equal(x.calls.filter(c=>c.method==='POST').length,1);
  }finally{x.close()}
 });
+
+test('a concurrent candidate decision can be refreshed from the confirmation without replaying the refusal',async()=>{
+ const project={id:27,title:'Cuisine',trade:'plomberie',town:'Toulouse',status:'open',photos:[]};
+ let reads=0;
+ const x=await boot({
+  '/api/v4/projects/27':project,
+  '/api/projects/27/applications':()=>({items:[{id:52,professional_name:'Atelier',status:++reads===1?'pending':'withdrawn'}]}),
+  'POST /api/applications/52/reject':{status:409,data:{detail:'Candidature déjà traitée'}}
+ });
+ try{
+  const w=x.w,d=w.document;await w.projectDetail(project,{reviewPending:true});
+  savedButton(w,'Ne pas retenir','#candidate-52').click();savedButton(w,'Confirmer','#dialog').click();await tick();
+  assert.match(d.querySelector('#dialog [role=alert]').textContent,/déjà traitée/);
+  assert.equal(savedButton(w,'Confirmer','#dialog').disabled,true);
+  savedButton(w,'Actualiser les candidatures','#dialog').click();await tick();
+  assert.equal(d.querySelector('#dialog').open,false);assert.match(d.activeElement.textContent,/Toutes les candidatures ont été traitées/);
+  savedButton(w,'Voir toutes les candidatures','#view').click();assert.match(d.querySelector('#candidate-52').textContent,/Retirée/);
+  assert.equal(x.calls.filter(c=>c.method==='POST').length,1);
+ }finally{x.close()}
+});
