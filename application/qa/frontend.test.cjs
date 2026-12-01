@@ -2308,7 +2308,7 @@ test('beta feedback preserves form contents after a server error',async()=>{
 test('UX release: clearly labelled 2026-12-01 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
  assert.match(html,/Messagerie et notifications par sujet · 1er décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-comparatif-20261201'));
+ assert.ok(html.includes('/assets/app.js?v=ucp-examen-20261201'));
  assert.ok(html.includes('/assets/style.css?v=ucp-notifications-20261201'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
@@ -2941,5 +2941,39 @@ test('choose the exact team member from the comparison, go back, then confirm an
   assert.match(d.querySelector('.chat').textContent,/Profil retenu : Équipe zinc/);
   input(w,'.conversation-search-label input','equipe zinc');
   assert.equal(d.querySelectorAll('.conversation-choice').length,1);
+ }finally{x.close()}
+});
+
+test('requester review queue stays on the chantier after a refusal and keeps the history available',async()=>{
+ const project={id:71,title:'Toiture',town:'Toulouse',trade:'plomberie',status:'open',photos:[],pending_review_count:1};
+ const apps=[{id:81,professional_name:'Atelier A',status:'rejected'},{id:82,professional_name:'Atelier B',status:'pending'}];
+ let reads=0;
+ const x=await boot({
+  '/api/projects':{items:[project]},
+  '/api/projects?status=awaiting_review&sort=newest':{items:[project]},
+  '/api/v4/projects/71':project,
+  '/api/projects/71/applications':()=>{reads++;return {items:apps}},
+  'POST /api/applications/82/reject':()=>{apps[1].status='rejected';return {ok:true}}
+ });
+ try{
+  const w=x.w,d=w.document,visible=()=>[...d.querySelectorAll('.candidate-card')].filter(card=>!card.hidden);
+  savedButton(w,'Examiner','.project-status-overview').click();await tick();
+  savedButton(w,'Examiner les candidatures','.project-list').click();await tick();
+  assert.equal(d.activeElement,d.querySelector('.candidate-review-status'));
+  assert.deepEqual(visible().map(c=>c.id),['candidate-82']);
+  savedButton(w,'Voir toutes les candidatures','#view').click();
+  assert.equal(visible().length,2);
+  const historical=d.querySelector('#candidate-81 input');historical.click();
+  savedButton(w,'Afficher uniquement les candidatures en attente','#view').click();
+  assert.equal(historical.checked,false);
+  savedButton(w,'Ne pas retenir','#candidate-82').click();
+  assert.match(d.querySelector('#dialog-content').textContent,/Atelier B.*Toiture/);
+  assert.equal(x.calls.some(c=>c.method==='POST'),false);
+  savedButton(w,'Confirmer','#dialog').click();await tick();await tick();
+  assert.equal(reads,2);
+  assert.equal(visible().length,0);
+  assert.match(d.activeElement.textContent,/Toutes les candidatures ont été traitées/);
+  savedButton(w,'Voir toutes les candidatures','#view').click();assert.equal(visible().length,2);
+  assert.equal(x.calls.filter(c=>c.method==='POST').length,1);
  }finally{x.close()}
 });

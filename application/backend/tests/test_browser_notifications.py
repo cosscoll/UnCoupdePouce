@@ -125,6 +125,21 @@ def test_browser_notification_to_chantier_on_phone_and_desktop(setup):
                         rows=v['requester'].get(f'/api/projects/{second}/applications').json()['items']
                         assert [row['id'] for row in rows if row['status']=='accepted']==[linked]
                         assert sum(row['status']=='rejected' for row in rows)==1
+                        third=project(v)
+                        assert call(v['pro'],v['pcsrf'],'post',f'/api/projects/{third}/apply').status_code==201
+                        post('/url',{'url':base+'/particulier#projects'})
+                        wait_for(lambda:script("return !!document.querySelector('.project-status-card button')"))
+                        click('Examiner')
+                        wait_for(lambda:script("return document.querySelectorAll('.project-row').length===1"))
+                        click('Examiner les candidatures')
+                        wait_for(lambda:script("return document.activeElement.classList.contains('candidate-review-status')"))
+                        click('Ne pas retenir')
+                        click('Confirmer','dialog')
+                        wait_for(lambda:script("return document.activeElement.textContent==='Toutes les candidatures ont été traitées.'"))
+                        click('Voir toutes les candidatures')
+                        assert script("return document.querySelector('.candidate-card:not([hidden])').textContent.includes('Non retenue')")
+                        assert v['requester'].get(f'/api/projects/{third}/applications').json()['items'][0]['status']=='rejected'
+
                 finally:
                     wd.delete(session)
     finally:

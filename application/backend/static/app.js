@@ -265,7 +265,7 @@ async function renderRequesterHome(n){
    title=total===1?'Une candidature à examiner':total+' candidatures à examiner';
    description=waiting.length===1?'Projet « '+waiting[0].title+' ».':waiting.length+' de vos projets ont reçu des candidatures en attente de décision.';
    cta=waiting.length===1?'Examiner les candidatures':'Voir les projets concernés';
-   run=waiting.length===1?()=>projectDetail(waiting[0]):()=>{
+   run=waiting.length===1?()=>projectDetail(waiting[0],{reviewPending:true}):()=>{
     appState.projectFilters={owner:appState.user.id,values:{status:'awaiting_review'}};
     go('projects');
    };
@@ -516,6 +516,8 @@ async function renderProjects(n){
     ['Professionnel sélectionné',items.filter(p=>p.status==='selected'&&!p.suspended).length,()=>filterOwnProjects('selected'),'Afficher'],
     ['Projets terminés',items.filter(p=>p.status==='closed').length,()=>filterOwnProjects('closed'),'Afficher']
    ];
+   const waiting=items.filter(p=>p.pending_review_count>0);
+   if(waiting.length)stages.push(['Chantiers avec candidatures à examiner',waiting.length,()=>filterOwnProjects('awaiting_review'),'Examiner']);
    for(const [label,value,run,actionLabel] of stages)summary.append(el('div',{class:'project-status-card'},
     el('strong',{class:'project-status-count',text:value}),el('span',{text:label}),
     run?button(actionLabel,run,'outline'):el('span',{class:'small muted',text:'Aucun brouillon'})));
@@ -601,7 +603,7 @@ async function renderProjects(n){
       const info=el('div',{},el('div',{class:'line'},projectBadge(p),intakeBadge(p),p.hidden?el('span',{class:'chip red',text:'En modération'}):null),
         el('h3',{text:p.title}),req&&p.pending_review_count>0?el('span',{class:'chip violet',text:p.pending_review_count===1?'1 candidature à examiner':p.pending_review_count+' candidatures à examiner'}):null,el('p',{text:p.town+' · '+tradeNames(p)}),el('p',{class:'small muted',text:'Début souhaité : '+(timingNames[p.timing]||'Date flexible')}),el('p',{class:'small muted',text:'Budget indicatif : '+budgetText(p)}),!req?matchExplanation(p):null);
       list.append(el('article',{class:'project-row'},el('div',{class:'project-icon'},icon('projects')),info,
-        el('div',{class:'row-actions'},req&&p.feedback_state?button(p.feedback_state==='saved'?'Relire mon retour privé':'Donner mon retour privé',()=>projectDetail(p,{focusFeedback:true})):null,button(req?'Voir les candidatures →':'Voir le projet →',()=>projectDetail(p)),!req?applicationTrackingLink(p):null,!req?favoriteButton(p,()=>epoch===renderEpoch&&appState.user?.id===owner):null)));
+        el('div',{class:'row-actions'},req&&p.feedback_state?button(p.feedback_state==='saved'?'Relire mon retour privé':'Donner mon retour privé',()=>projectDetail(p,{focusFeedback:true})):null,button(req?(p.pending_review_count>0?'Examiner les candidatures':'Voir les candidatures →'):'Voir le projet →',()=>projectDetail(p,{reviewPending:req&&p.pending_review_count>0})),!req?applicationTrackingLink(p):null,!req?favoriteButton(p,()=>epoch===renderEpoch&&appState.user?.id===owner):null)));
     }
     if(!rows.length)list.append(empty(req?'Aucun projet ne correspond.':'Aucune mission ne correspond.',
       req?'Essayez d’autres mots-clés ou affichez tous vos projets.':'Élargissez les critères pour trouver davantage de missions disponibles.',
@@ -714,7 +716,7 @@ function projectBrief(d){
  }
  return brief;
 }
-async function projectDetail(p,{candidateId,focusFeedback=false,applicationFilters}={}){if(acting)return;const epoch=++renderEpoch,actor=appState.user,sourceView=appState.view;const opened=await action(async()=>{const d=await api('/v4/projects/'+p.id);if(epoch!==renderEpoch||actor!==appState.user)return false;const n=el('div'),req=actor.role==='requester';n.append(button(sourceView==='applications'?'← Mes candidatures':sourceView==='notifications'?'← Mes notifications':sourceView==='requester-home'?'← Mon accueil':sourceView==='professional-home'?'← Vue d’ensemble':sourceView==='favorites'?'← Mes favoris':actor.role==='professional'?'← Trouver des projets':'← Mes projets',()=>go(sourceView,{applicationId:d.own_application?.id,applicationFilters}),'link'),heading(d.title,d.town+' · '+tradeNames(d)),projectBadge(d),intakeBadge(d),projectBrief(d));
+async function projectDetail(p,{candidateId,focusFeedback=false,reviewPending=false,applicationFilters}={}){if(acting)return;const epoch=++renderEpoch,actor=appState.user,sourceView=appState.view;const opened=await action(async()=>{const d=await api('/v4/projects/'+p.id);if(epoch!==renderEpoch||actor!==appState.user)return false;const n=el('div'),req=actor.role==='requester';n.append(button(sourceView==='applications'?'← Mes candidatures':sourceView==='notifications'?'← Mes notifications':sourceView==='requester-home'?'← Mon accueil':sourceView==='professional-home'?'← Vue d’ensemble':sourceView==='favorites'?'← Mes favoris':actor.role==='professional'?'← Trouver des projets':'← Mes projets',()=>go(sourceView,{applicationId:d.own_application?.id,applicationFilters}),'link'),heading(d.title,d.town+' · '+tradeNames(d)),projectBadge(d),intakeBadge(d),projectBrief(d));
 if(req){
  const apps=(await api('/projects/'+p.id+'/applications')).items;
  const box=panel('Les professionnels intéressés','Comparez les profils déclarés avant de choisir. Une candidature ne constitue pas un devis. Dans cette préproduction, le chat nécessite une sélection et des droits de test actifs.');
@@ -723,7 +725,7 @@ if(req){
   box.append(empty('Pas encore de candidature',availability));
  }
  if(d.suspended)box.append(el('p',{class:'status-note',text:'Le projet est suspendu. Reprenez-le pour traiter les candidatures ou accéder aux échanges.'}));
- renderCandidateCards(box,apps,d.id,d.suspended,d.status!=='closed'&&!d.suspended&&!d.hidden,d.title);n.append(box);
+ renderCandidateCards(box,apps,d.id,d.suspended,d.status!=='closed'&&!d.suspended&&!d.hidden,d.title,reviewPending&&!candidateId);n.append(box);
  if(d.status==='closed'&&!d.cancelled)await renderProjectFeedback(n,d);
  if(d.status==='open'&&!d.suspended){
   n.append(button(d.applications_paused?'Rouvrir les candidatures':'Mettre les candidatures en pause',()=>ask(
@@ -762,6 +764,8 @@ const candidate=req&&candidateId&&document.getElementById('candidate-'+candidate
 if(candidate){
  candidate.prepend(el('span',{class:'chip violet',text:'Candidature liée à la notification'}));
  candidate.focus();
+}else if(reviewPending&&$('#view .candidate-review-status')){
+ $('#view .candidate-review-status').focus();
 }else if(focusFeedback&&$('#view .project-feedback h3')){
  const heading=$('#view .project-feedback h3');heading.tabIndex=-1;heading.focus();
 }else focusPageHeading();
@@ -1012,7 +1016,7 @@ function candidateFacts(a){
   if(a.public_details_restricted)terms.push(['Informations du profil','Certaines informations ont été masquées par précaution. Cela ne constitue pas une vérification professionnelle.']);
   return el('dl',{class:'candidate-facts'},...terms.flatMap(([t,v])=>[el('dt',{text:t}),el('dd',{text:v})]));
 }
-function renderCandidateCards(box,apps,projectId,suspended,canOpenExchange,projectTitle){
+function renderCandidateCards(box,apps,projectId,suspended,canOpenExchange,projectTitle,reviewPending=false){
   const nameOf=a=>a.linked_artisan_alias?a.professional_name+' · '+a.linked_artisan_alias:a.professional_name;
   const selectable=a=>a.status==='pending'&&!suspended&&a.eligible_for_selection!==false;
   function choose(a,back){
@@ -1052,6 +1056,23 @@ function renderCandidateCards(box,apps,projectId,suspended,canOpenExchange,proje
   function update(){summary.textContent=chosen.size+' / 3 profils sélectionnés pour la comparaison';compare.disabled=chosen.size<2;for(const c of checks)c.disabled=chosen.size>=3&&!c.checked}
   if(apps.length)box.append(el('p',{class:'candidate-guidance',
    text:'Comparez les spécialités, zones d’intervention et présentations déclarées. Les identités, assurances et réalisations ne sont pas vérifiées dans cette préproduction.'}));
+  const rows=[];
+  const pending=apps.filter(a=>a.status==='pending').length;
+  const status=el('p',{class:'candidate-review-status',role:'status',tabindex:'-1'});
+  const switchView=button('',()=>{reviewPending=!reviewPending;applyReviewFilter()},'outline');
+  function applyReviewFilter(){
+   for(const [a,item] of rows){
+    item.hidden=reviewPending&&a.status!=='pending';
+    if(item.hidden&&chosen.delete(a.id))item.querySelector('.candidate-choice input').checked=false;
+   }
+   status.textContent=reviewPending?(pending===0?'Toutes les candidatures ont été traitées.':
+    pending===1?'1 candidature en attente de décision.':pending+' candidatures en attente de décision.'):
+    apps.length+' candidature'+(apps.length===1?' reçue':'s reçues')+' · '+pending+' en attente de décision.';
+   switchView.textContent=reviewPending?'Voir toutes les candidatures':'Afficher uniquement les candidatures en attente';
+   update();
+  }
+  if(apps.length||reviewPending)box.append(status);
+  if(apps.length&&(pending<apps.length||reviewPending))box.append(switchView);
   if(apps.length>1)box.append(el('div',{class:'comparison-toolbar'},summary,compare));
   for(const a of apps){
     const specialties=(a.trades||[a.trade]).map(t=>trades[t]||t).filter(Boolean).join(' · ')||'Métiers à préciser';
@@ -1072,13 +1093,16 @@ function renderCandidateCards(box,apps,projectId,suspended,canOpenExchange,proje
     }
     if(a.status==='pending'&&!suspended){
       const select=selectable(a)?button('Choisir ce professionnel',()=>choose(a),'primary'):el('p',{class:'hint',text:'Cette candidature ne peut pas être sélectionnée actuellement.'});
-      item.append(el('div',{class:'row'},select,button('Ne pas retenir',()=>ask('Ne pas retenir cette candidature ?','Le professionnel retrouvera ce statut dans son espace.',()=>api('/applications/'+a.id+'/reject',{method:'POST'})))));
+      item.append(el('div',{class:'row'},select,button('Ne pas retenir',()=>ask(
+       'Ne pas retenir '+nameOf(a)+' ?', (projectTitle?'Chantier : '+projectTitle+'. ':'')+'Le professionnel retrouvera ce statut dans son espace.',
+       ()=>api('/applications/'+a.id+'/reject',{method:'POST'}),'Candidature non retenue.',
+       projectId?()=>projectDetail({id:projectId},{reviewPending:true}):null))));
     }
     if(a.status==='accepted'&&canOpenExchange)item.append(button('Voir l’échange',()=>go('conversations',{conversationId:a.id}),'secondary'));
     if(projectId)item.append(button('Voir sa présentation',()=>openCandidateShowcase(projectId,a)));
-    box.append(item);
+    rows.push([a,item]);box.append(item);
   }
-  update();
+  applyReviewFilter();
 }
 function editProject(d){
  let base=d;
@@ -1981,6 +2005,7 @@ $('#release-notes').addEventListener('click',()=>{
  const details=el('div',{class:'release-notes-dialog'},
   el('p',{text:'Mise à jour du 1er décembre 2026.'}),
   el('ul',{},
+   el('li',{text:'Mes projets : ouvrez directement les candidatures en attente et poursuivez leur examen sur le même chantier après un refus.'}),
    el('li',{text:'Candidatures : choisissez un artisan depuis le comparatif et retrouvez le profil retenu dans la conversation.'}),
    el('li',{text:'Entreprise : choisissez les métiers de vos artisans par leur nom et consultez les candidatures de chaque profil depuis Mon entreprise.'}),
    el('li',{text:'Professionnels : filtrez les chantiers selon vos candidatures, enregistrez ce critère et retrouvez votre candidature depuis les résultats ou vos favoris.'}),
