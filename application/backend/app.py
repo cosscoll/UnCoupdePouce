@@ -1257,20 +1257,25 @@ def accept(application_id:int,user=Depends(require('requester'))):
 def conversations(user=Depends(get_user)):
     with authenticated_db(user,write=False) as c:
         if user['role']=='requester':
-            items=c.execute('''SELECT applications.id AS application_id,projects.title,users.name AS peer,
-                   profiles.subscription_active,applications.linked_profile_id,linked.is_active AS linked_active
-                   FROM applications JOIN projects ON applications.project_id=projects.id
-                   JOIN users ON users.id=applications.professional_id JOIN profiles ON profiles.user_id=users.id
-                   LEFT JOIN enterprise_artisans linked ON linked.id=applications.linked_profile_id
-                   WHERE applications.status=? AND projects.requester_id=? AND projects.status!='closed' ''',('accepted',user['id'])).fetchall()
+            peer,owner='applications.professional_id','projects.requester_id'
         elif user['role']=='professional':
-            items=c.execute('''SELECT applications.id AS application_id,projects.title,users.name AS peer,
-                   profiles.subscription_active,applications.linked_profile_id,linked.is_active AS linked_active
-                   FROM applications JOIN projects ON applications.project_id=projects.id
-                   JOIN users ON users.id=projects.requester_id JOIN profiles ON profiles.user_id=applications.professional_id
-                   LEFT JOIN enterprise_artisans linked ON linked.id=applications.linked_profile_id
-                   WHERE applications.status=? AND applications.professional_id=? AND projects.status!='closed' ''',('accepted',user['id'])).fetchall()
-        else:items=[]
+            peer,owner='projects.requester_id','applications.professional_id'
+        else:
+            return {'items':[]}
+        items=c.execute(f"""SELECT applications.id AS application_id,projects.title,users.name AS peer,
+                   profiles.subscription_active,applications.linked_profile_id,linked.is_active AS linked_active,
+                   recent.created_at AS last_message_at
+               FROM applications JOIN projects ON applications.project_id=projects.id
+               JOIN users ON users.id={peer} JOIN profiles ON profiles.user_id=applications.professional_id
+               LEFT JOIN enterprise_artisans linked ON linked.id=applications.linked_profile_id
+               LEFT JOIN messages recent ON recent.id=(
+                   SELECT m.id FROM messages m WHERE m.application_id=applications.id
+                   AND profiles.subscription_active=1
+                   AND (applications.linked_profile_id IS NULL OR linked.is_active=1)
+                   ORDER BY m.id DESC LIMIT 1)
+               WHERE applications.status=? AND {owner}=? AND projects.status!='closed'
+               ORDER BY CASE WHEN recent.id IS NULL THEN 1 ELSE 0 END,recent.id DESC,applications.id DESC""",
+               ('accepted',user['id'])).fetchall()
         visible=[]
         for item in items:
             try:check_conversation(c,item['application_id'],user['id'],allow_locked=True)

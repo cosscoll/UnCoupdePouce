@@ -36,7 +36,7 @@ test('F46 conversations can be searched locally and opened only on explicit sele
   '/api/session':{id:2,name:'Artisan',role:'professional',csrf:'pro-token'},
   '/api/conversations':{items:[
    {application_id:11,title:'Rénovation de salle de bains',peer:'Alice'},
-   {application_id:12,title:'Réparation cuisine',peer:'Benoît'},
+   {application_id:12,title:'Réparation cuisine',peer:'Benoît',last_message_at:'2026-12-01T10:00:00Z'},
    {application_id:13,title:'Isolation toiture',peer:'Chloé'}
   ]},
   'GET /api/conversations/12/messages?limit=40':{items:[{id:52,sender_id:5,body:'Bonjour pour la cuisine.',created_at:'2026-11-05T14:00:00Z'}]}
@@ -50,6 +50,7 @@ test('F46 conversations can be searched locally and opened only on explicit sele
   assert.equal(d.querySelectorAll('.conversation-choice').length,1);
   assert.match(d.querySelector('.conversation-list [role=status]').textContent,/1 conversation/);
   const selected=d.querySelector('.conversation-choice');
+  assert.match(selected.getAttribute('aria-label'),/Dernier message le .*2026/);
   selected.click();await tick();
   assert.equal(selected.getAttribute('aria-pressed'),'true');
   assert.match(d.querySelector('.chat-log').textContent,/Bonjour pour la cuisine/);

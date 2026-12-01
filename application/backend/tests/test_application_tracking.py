@@ -105,3 +105,28 @@ def test_message_pagination_keeps_each_private_history_complete(setup):
         params={cursor_name:rows[43]['id']}
         assert v['intruder'].get(path,params=params).status_code==403
         assert v['pro'].get(path,params=params).status_code==403
+
+
+def test_conversation_directory_orders_activity_without_disclosing_locked_history(setup):
+    v=setup
+    approve(v,paid=True)
+    aids=[]
+    for _ in range(3):
+        pid=project(v)
+        aid=v['call'](v['pro'],v['pcsrf'],'post',f'/api/projects/{pid}/apply').json()['id']
+        assert v['call'](v['requester'],v['rcsrf'],'post',f'/api/applications/{aid}/accept').status_code==200
+        aids.append(aid)
+    for aid in [aids[1],aids[0]]:
+        sent=v['call'](v['pro'],v['pcsrf'],'post',f'/api/conversations/{aid}/messages',json={'body':'Message de test privé.'})
+        assert sent.status_code==201
+    for participant in (v['requester'],v['pro']):
+        rows=participant.get('/api/conversations').json()['items']
+        assert [row['application_id'] for row in rows]==aids
+        assert rows[0]['last_message_at'] and rows[1]['last_message_at'] and rows[2]['last_message_at'] is None
+        assert all('body' not in row for row in rows)
+    with v['mod'].connect() as db:
+        db.execute('UPDATE profiles SET subscription_active=0 WHERE user_id=?',(v['pid'],))
+    rows=v['requester'].get('/api/conversations').json()['items']
+    assert [row['application_id'] for row in rows]==aids[::-1]
+    assert all(row['last_message_at'] is None for row in rows)
+    assert v['other'].get('/api/conversations').json()['items']==[]

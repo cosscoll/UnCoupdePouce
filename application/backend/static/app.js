@@ -1332,6 +1332,14 @@ async function renderConversations(n,{conversationId}={}){
    control.setAttribute('aria-label','Ouvrir la conversation du projet '+a.title+' avec '+a.peer);
    const lock=a.linked_profile_id&&!a.linked_active?'Profil artisan inactif':
     a.subscription_active!=null&&!a.subscription_active?'Accès de test inactif':'';
+   if(!lock&&a.last_message_at){
+    const stamp=new Date(a.last_message_at);
+    if(!Number.isNaN(stamp.getTime())){
+     const label='Dernier message le '+stamp.toLocaleString('fr-FR',{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
+     control.append(el('small',{text:' · '+label}));
+     control.setAttribute('aria-label',control.getAttribute('aria-label')+' · '+label);
+    }
+   }
    if(lock){
     control.append(el('small',{text:' · '+lock}));
     control.setAttribute('aria-label',control.getAttribute('aria-label')+' · '+lock);
