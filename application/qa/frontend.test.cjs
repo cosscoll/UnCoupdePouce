@@ -2826,7 +2826,14 @@ test('conversation history and incoming messages meet in order, and drafts stay 
   assert.match(second.textContent,/Accès de test inactif/);
   first.click();await tick();
   savedButton(w,'Afficher les messages précédents','.chat').click();await tick();
+  const log=d.querySelector('.chat-log');
+  Object.defineProperties(log,{scrollHeight:{value:950},clientHeight:{value:200}});
+  log.scrollTop=100;
   poll();await tick();
+  assert.equal(log.scrollTop,100);
+  const jump=savedButton(w,'Aller aux nouveaux messages','.chat');
+  assert.equal(jump.hidden,false);jump.click();
+  assert.equal(log.scrollTop,950);assert.equal(d.activeElement,log);
   savedButton(w,'Afficher les messages suivants','.chat').click();await tick();
   assert.deepEqual([...d.querySelectorAll('.chat-log .case-text')].map(n=>n.textContent),[39,40,41,42,43].map(n=>'Message '+n));
   assert.equal(x.calls.filter(c=>c.url===route).length,1);

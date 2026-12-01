@@ -1359,7 +1359,14 @@ async function openChat(n,a,drafts=new Map()){
   const retry=button('Réessayer de charger les messages',()=>refresh());retry.hidden=true;
   const older=button('Afficher les messages précédents',()=>refresh(true));older.hidden=true;
   const newer=button('Afficher les messages suivants',()=>refresh());newer.hidden=true;
-  n.append(older,log,newer,status,retry,form,el('div',{class:'chat-help-actions'},
+  const jump=button('Aller aux nouveaux messages',()=>{
+   log.scrollTop=log.scrollHeight;
+   jump.hidden=true;log.focus();
+  });
+  jump.hidden=true;log.tabIndex=0;
+  const nearBottom=()=>log.scrollHeight-log.scrollTop-log.clientHeight<48;
+  log.addEventListener('scroll',()=>{if(nearBottom())jump.hidden=true});
+  n.append(older,log,jump,newer,status,retry,form,el('div',{class:'chat-help-actions'},
    button('Signaler cette conversation',()=>report('conversation',a.application_id),'link'),
    button('Contacter l’assistance',()=>go('support'),'link')));
   const draft=drafts.get(a.application_id);
@@ -1394,7 +1401,7 @@ async function openChat(n,a,drafts=new Map()){
     const r=await api('/conversations/'+a.application_id+'/messages?limit=40'+cursor);
     if(!valid())return;
     blocked=false;status.hidden=true;retry.hidden=true;
-    const atBottom=log.scrollHeight-log.scrollTop-log.clientHeight<48;
+    const atBottom=nearBottom();
     const first=!latest&&!history;
     if(first)clear(log);
     const messages=r.items.map(bubble);
@@ -1406,13 +1413,14 @@ async function openChat(n,a,drafts=new Map()){
      if(r.items.length)latest=r.items[r.items.length-1].id;
      if(first&&!messages.length)log.append(el('p',{class:'muted small',text:'Présentez-vous et posez vos premières questions.'}));
      if(first||atBottom)log.scrollTop=log.scrollHeight;
+     else if(messages.length)jump.hidden=false;
      newer.hidden=!r.more_recent;
     }
     if(history||first){before=r.next_before_id;older.hidden=!before}
     poll();
    }catch(e){
     if(!valid())return;stop();blocked=true;
-    if(e.status===403||e.status===404){clear(log);before=latest=null;older.hidden=newer.hidden=true;}
+    if(e.status===403||e.status===404){clear(log);before=latest=null;older.hidden=newer.hidden=jump.hidden=true;}
     status.textContent=e.message+' Votre saisie reste dans cette page. Aucun message n’est renvoyé automatiquement.';
     status.hidden=false;retry.hidden=false;
    }finally{busy=false;retry.disabled=older.disabled=newer.disabled=false;updateSend()}
