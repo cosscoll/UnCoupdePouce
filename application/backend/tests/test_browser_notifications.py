@@ -1,0 +1,95 @@
+"""Both portals, actual Chrome rendering and HTTP requests against a disposable SQLite app."""
+import shutil
+import socket
+import subprocess
+import threading
+import time
+from contextlib import contextmanager
+
+import httpx
+import pytest
+import uvicorn
+
+from test_lab_api import env, setup, approve, project
+
+
+def wait_for(check):
+    deadline=time.monotonic()+12
+    while time.monotonic()<deadline:
+        if result:=check():
+            return result
+        time.sleep(0.1)
+    raise AssertionError(f'Browser condition timed out: {check}')
+
+
+@contextmanager
+def local_server(app):
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1',0))
+        sock.listen()
+        server=uvicorn.Server(uvicorn.Config(app,log_level='error'))
+        thread=threading.Thread(target=server.run,kwargs={'sockets':[sock]},daemon=True)
+        thread.start()
+        try:
+            wait_for(lambda:server.started)
+            yield f'http://127.0.0.1:{sock.getsockname()[1]}'
+        finally:
+            server.should_exit=True
+            thread.join(timeout=8)
+
+
+@pytest.mark.skipif(not shutil.which('chromedriver') or not shutil.which('google-chrome'),
+                    reason='Real Chrome and matching ChromeDriver required')
+def test_browser_notification_to_chantier_on_phone_and_desktop(setup):
+    v=setup
+    approve(v,paid=True)
+    job=project(v)
+    aid=v['call'](v['pro'],v['pcsrf'],'post',f'/api/projects/{job}/apply').json()['id']
+    assert v['call'](v['requester'],v['rcsrf'],'post',f'/api/applications/{aid}/accept').status_code==200
+    for participant,csrf in [('requester','rcsrf'),('pro','pcsrf')]:
+        sent=v['call'](v[participant],v[csrf],'post',f'/api/conversations/{aid}/messages',json={'body':'Bonjour au sujet du chantier.'})
+        assert sent.status_code==201
+    with socket.socket() as free:
+        free.bind(('127.0.0.1',0))
+        port=free.getsockname()[1]
+    driver=subprocess.Popen(['chromedriver',f'--port={port}'],stdout=subprocess.DEVNULL)
+    try:
+        with httpx.Client(base_url=f'http://127.0.0.1:{port}',timeout=15,trust_env=False) as wd, local_server(v['mod'].app) as base:
+            def ready():
+                try:return wd.get('/status').is_success
+                except httpx.ConnectError:return False
+            wait_for(ready)
+            for role,path,width in [('pro','professionnel',390),('requester','particulier',1366)]:
+                options={'args':['--headless=new','--disable-dev-shm-usage','--no-sandbox','--disable-background-networking']}
+                resp=wd.post('/session',json={'capabilities':{'alwaysMatch':{'browserName':'chrome','goog:chromeOptions':options}}})
+                session='/session/'+resp.raise_for_status().json()['value']['sessionId']
+                def post(path,data):
+                    return wd.post(session+path,json=data).raise_for_status().json()['value']
+                def script(source):
+                    return post('/execute/sync',{'script':source,'args':[]})
+                def click(text):
+                    selector=f"//button[normalize-space(.)='{text}']"
+                    element=post('/element',{'using':'xpath','value':selector})
+                    post('/element/'+next(iter(element.values()))+'/click',{})
+                try:
+                    post('/goog/cdp/execute',{'cmd':'Emulation.setDeviceMetricsOverride','params':{
+                        'width':width,'height':844,'deviceScaleFactor':1,'mobile':width<600}})
+                    post('/url',{'url':base+'/api/health'})
+                    post('/cookie',{'cookie':{'name':'ucp_lab_sid','value':v[role].cookies['ucp_lab_sid'],'path':'/','httpOnly':True}})
+                    post('/url',{'url':base+'/'+path+'#notifications'})
+                    wait_for(lambda:script("return !!document.querySelector('#view article')"))
+                    script("const s=document.querySelector('[name=notification_topic]');s.value='messages';s.dispatchEvent(new Event('change'))")
+                    wait_for(lambda:script("return document.querySelector('#view .status-note')?.textContent.includes('1 pour ce sujet')"))
+                    assert script('return document.documentElement.scrollWidth <= innerWidth')
+                    click('Marquer comme lu · Messagerie')
+                    wait_for(lambda:script("return document.querySelector('#view .status-note')?.textContent.includes('0 pour ce sujet')"))
+                    assert v[role].get('/api/notifications').json()['unread']>0
+                    click('Ouvrir la conversation')
+                    wait_for(lambda:script("return document.querySelectorAll('.chat-log .bubble').length===2"))
+                    assert script("return document.querySelector('.conversation-choice').textContent.includes('Dernier message')")
+                    assert script('return document.documentElement.scrollWidth <= innerWidth')
+                finally:
+                    wd.delete(session)
+    finally:
+        driver.terminate()
+        driver.wait(timeout=8)
