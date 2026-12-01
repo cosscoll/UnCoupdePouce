@@ -39,7 +39,7 @@ test('F46 conversations can be searched locally and opened only on explicit sele
    {application_id:12,title:'Réparation cuisine',peer:'Benoît'},
    {application_id:13,title:'Isolation toiture',peer:'Chloé'}
   ]},
-  'GET /api/conversations/12/messages':{items:[{id:52,sender_id:5,body:'Bonjour pour la cuisine.',created_at:'2026-11-05T14:00:00Z'}]}
+  'GET /api/conversations/12/messages?limit=40':{items:[{id:52,sender_id:5,body:'Bonjour pour la cuisine.',created_at:'2026-11-05T14:00:00Z'}]}
  },null,'http://localhost:8765/professionnel#conversations');
  try{
   const d=x.w.document;
@@ -53,7 +53,7 @@ test('F46 conversations can be searched locally and opened only on explicit sele
   selected.click();await tick();
   assert.equal(selected.getAttribute('aria-pressed'),'true');
   assert.match(d.querySelector('.chat-log').textContent,/Bonjour pour la cuisine/);
-  assert.ok(x.calls.some(c=>c.url==='/api/conversations/12/messages'));
+  assert.ok(x.calls.some(c=>c.url==='/api/conversations/12/messages?limit=40'));
   input(x.w,'.conversation-search-label input','nom inexistant');
   assert.match(d.querySelector('.conversation-list').textContent,/Aucune conversation ne correspond/);
   assert.equal(d.querySelectorAll('.conversation-choice').length,0);
@@ -67,7 +67,7 @@ test('confirming a professional opens the exact project conversation',async()=>{
   '/api/projects/91/applications':{items:[{id:12,status:'pending',professional_name:'Atelier fictif',trade:'plomberie',town:'Toulouse'}]},
   'POST /api/applications/12/accept':{ok:true,status:'accepted'},
   '/api/conversations':{items:[{application_id:11,title:'Autre chantier',peer:'Autre artisan'},{application_id:12,title:project.title,peer:'Atelier fictif'}]},
-  'GET /api/conversations/12/messages':{items:[]}
+  'GET /api/conversations/12/messages?limit=40':{items:[]}
  },w=>{
   w.HTMLDialogElement.prototype.close=function(){this.open=false;w.setTimeout(()=>this.dispatchEvent(new w.Event('close')),0)};
  });
@@ -81,7 +81,7 @@ test('confirming a professional opens the exact project conversation',async()=>{
   assert.equal(x.w.location.hash,'#conversations');
   assert.match(d.querySelector('.chat').textContent,/Atelier fictif.*Cuisine fictive/);
   assert.equal(d.activeElement,d.querySelector('.chat h3'));
-  assert.deepEqual(x.calls.filter(c=>c.url.endsWith('/messages')).map(c=>c.url),['/api/conversations/12/messages']);
+  assert.deepEqual(x.calls.filter(c=>c.url.includes('/messages?limit=')).map(c=>c.url),['/api/conversations/12/messages?limit=40']);
  }finally{x.close()}
 });
 
@@ -90,7 +90,7 @@ test('a professional can see the selected exchange without gaining permission to
   '/api/session':{id:2,name:'Atelier',role:'professional',csrf:'pro-token'},
   '/api/my-applications':{items:[{id:12,title:'Cuisine fictive',trade:'plomberie',town:'Toulouse',status:'accepted',project_status:'selected',conversation_state:'test_access_required'}]},
   '/api/conversations':{items:[{application_id:12,title:'Cuisine fictive',peer:'Camille',subscription_active:false}]},
-  'GET /api/conversations/12/messages':{status:403,data:{detail:'Accès chat suspendu : abonnement de test inactif'}}
+  'GET /api/conversations/12/messages?limit=40':{status:403,data:{detail:'Accès chat suspendu : abonnement de test inactif'}}
  },null,'http://localhost:8765/professionnel#applications');
  try{
   savedButton(x.w,'Consulter l’état de mes échanges','#view').click();await tick();
@@ -106,24 +106,24 @@ test('message notices open only threads still listed for this account',async()=>
  const x=await boot({
   '/api/notifications':{items:[notice(31,99),notice(30,12)],unread:2,next_before_id:null},
   '/api/conversations':{items:[{application_id:12,title:'Cuisine fictive',peer:'Atelier fictif'}]},
-  'GET /api/conversations/12/messages':{items:[]}
+  'GET /api/conversations/12/messages?limit=40':{items:[]}
  },null,'http://localhost:8765/particulier#notifications');
  try{
   const d=x.w.document;
   d.querySelector('#view article button').click();await tick();
   assert.match(d.querySelector('#view').textContent,/Cet échange n’est plus accessible/);
-  assert.equal(x.calls.some(c=>c.url.endsWith('/messages')),false);
+  assert.equal(x.calls.some(c=>c.url.includes('/messages?limit=')),false);
   await x.w.go('notifications');
   d.querySelectorAll('#view article')[1].querySelector('button').click();await tick();
   assert.equal(d.querySelector('.conversation-choice').getAttribute('aria-pressed'),'true');
-  assert.deepEqual(x.calls.filter(c=>c.url.endsWith('/messages')).map(c=>c.url),['/api/conversations/12/messages']);
+  assert.deepEqual(x.calls.filter(c=>c.url.includes('/messages?limit=')).map(c=>c.url),['/api/conversations/12/messages?limit=40']);
  }finally{x.close()}
 });
 
 test('F46-F50 message composer rejects blank messages and explains safe network retry',async()=>{
  let attempts=0;
  const x=await boot({
-  'GET /api/conversations/12/messages':{items:[]},
+  'GET /api/conversations/12/messages?limit=40':{items:[]},
   'POST /api/conversations/12/messages':()=>{if(++attempts===1)throw Error('réponse réseau perdue');return {id:8,ok:true}}
  });
  try{
@@ -184,7 +184,7 @@ test('F49 support report filters are scoped to loaded own reports and preserve p
 
 test('chat retry preserves idempotency key after lost response',async()=>{
  let attempts=0;
- const x=await boot({'GET /api/conversations/12/messages':{items:[]},'POST /api/conversations/12/messages':()=>{if(++attempts===1)throw Error('response lost');return {id:3,ok:true}}});
+ const x=await boot({'GET /api/conversations/12/messages?limit=40':{items:[]},'POST /api/conversations/12/messages':()=>{if(++attempts===1)throw Error('response lost');return {id:3,ok:true}}});
  try{
   const holder=x.w.document.createElement('section');x.w.document.body.append(holder);
   await x.w.openChat(holder,{application_id:12,peer:'Atelier',title:'Projet fictif'});
@@ -377,7 +377,7 @@ test('analytics is off by default and strips private properties',async()=>{
 });
 
 test('a message report targets only that message and preserves text as text',async()=>{
- const x=await boot({'GET /api/conversations/12/messages':{items:[{id:41,sender_id:2,body:'<img src=x onerror=alert(1)>',created_at:'2026-10-27T12:00:00Z'}]},'POST /api/v4/reports':{id:6,status:'open'}});
+ const x=await boot({'GET /api/conversations/12/messages?limit=40':{items:[{id:41,sender_id:2,body:'<img src=x onerror=alert(1)>',created_at:'2026-10-27T12:00:00Z'}]},'POST /api/v4/reports':{id:6,status:'open'}});
  try{
   const holder=x.w.document.createElement('section');x.w.document.body.append(holder);
   await x.w.openChat(holder,{application_id:12,peer:'Atelier',title:'Projet fictif'});
@@ -661,7 +661,7 @@ test('the mobile navigation closes on outside touch without changing page or sav
 });
 
 test('connection notices can be dismissed on a phone without replaying any writes',async()=>{
- const x=await boot({'GET /api/conversations/12/messages':{items:[]}});
+ const x=await boot({'GET /api/conversations/12/messages?limit=40':{items:[]}});
  try{
   loadPWA(x);
   const status=x.w.document.querySelector('#connection-status');
@@ -694,7 +694,7 @@ test('standalone mode is detected without storing an installation flag',async()=
  }finally{x.close()}
 });
 test('online/offline events preserve text and never replay writes',async()=>{
- const x=await boot({'GET /api/conversations/12/messages':{items:[]}});try{
+ const x=await boot({'GET /api/conversations/12/messages?limit=40':{items:[]}});try{
   loadPWA(x);const holder=x.w.document.createElement('section');x.w.document.body.append(holder);
   await x.w.openChat(holder,{application_id:12,peer:'Atelier',title:'Test'});holder.querySelector('textarea').value='Texte privé non envoyé';
   x.w.dispatchEvent(new x.w.Event('offline'));assert.match(x.w.document.querySelector('#connection-status').textContent,/hors connexion/);
@@ -706,7 +706,13 @@ test('online/offline events preserve text and never replay writes',async()=>{
 for(const errorStatus of [0,403])test('chat recovers after '+(errorStatus?'revoked rights':'a network failure')+' without losing draft or replaying a message',async()=>{
  let reads=0,timers=[];
  const data={items:[{id:8,sender_id:2,body:'Message serveur déjà reçu',created_at:'2026-10-28T10:00:00Z'}]};
- const x=await boot({'GET /api/conversations/12/messages':()=>{if(++reads===2){if(!errorStatus)throw Error('offline');return {status:errorStatus,data:{detail:'Accès suspendu'}}}return data}},w=>{
+ const x=await boot({
+  'GET /api/conversations/12/messages?limit=40':()=>data,
+  'GET /api/conversations/12/messages?limit=40&after_id=8':()=>{
+   if(++reads===1){if(!errorStatus)throw Error('offline');return {status:errorStatus,data:{detail:'Accès suspendu'}}}
+   return {items:[]};
+  }
+ }, w=>{
   Object.defineProperty(w.document,'hidden',{value:false});w.setInterval=fn=>{timers.push(fn);return timers.length};w.clearInterval=()=>{};
  });try{
   const holder=x.w.document.createElement('section');x.w.document.body.append(holder);await x.w.openChat(holder,{application_id:12,peer:'Atelier',title:'Test'});
@@ -721,7 +727,7 @@ for(const errorStatus of [0,403])test('chat recovers after '+(errorStatus?'revok
 });
 test('late failure from an old conversation cannot hide the current chat or stop its timer',async()=>{
  let finish,timers=[],cleared=[];
- const x=await boot({'GET /api/conversations/11/messages':()=>new Promise(r=>finish=r),'GET /api/conversations/12/messages':{items:[{sender_id:2,body:'Conversation actuelle',created_at:'2026-10-28T10:00:00Z'}]}},w=>{
+ const x=await boot({'GET /api/conversations/11/messages?limit=40':()=>new Promise(r=>finish=r),'GET /api/conversations/12/messages?limit=40':{items:[{sender_id:2,body:'Conversation actuelle',created_at:'2026-10-28T10:00:00Z'}]}},w=>{
   w.setInterval=fn=>{timers.push(fn);return timers.length};w.clearInterval=id=>cleared.push(id);
  });try{
   const holder=x.w.document.createElement('section');x.w.document.body.append(holder);
@@ -2298,10 +2304,10 @@ test('beta feedback preserves form contents after a server error',async()=>{
  }finally{x.close()}
 });
 
-test('UX release: clearly labelled 2026-11-30 version and versioned static assets are present',async()=>{
+test('UX release: clearly labelled 2026-12-01 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
- assert.match(html,/Suivi des candidatures par artisan · 30 novembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-equipe-20261130'));
+ assert.match(html,/Historique et brouillons de messagerie · 1er décembre 2026/);
+ assert.ok(html.includes('/assets/app.js?v=ucp-messagerie-20261201'));
  for(const name of ['style.css','analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
  }
@@ -2321,7 +2327,7 @@ test('UX release: clearly labelled 2026-11-30 version and versioned static asset
   assert.match(x.w.document.querySelector('#dialog').textContent,/toucher extérieur/);
   assert.match(x.w.document.querySelector('#dialog').textContent,/681 à 960 pixels/);
   assert.match(x.w.document.querySelector('#dialog').textContent,/Bêta privée : un guide de parcours/);
-  assert.match(x.w.document.querySelector('#dialog').textContent,/2026\.11\.30/);
+  assert.match(x.w.document.querySelector('#dialog').textContent,/2026\.12\.01/);
  }finally{x.close()}
 });
 
@@ -2652,7 +2658,7 @@ test('both dashboards open the conversation named by the latest accessible messa
    '/api/projects':{items:[]},'/api/my-profile':{profile:{approved:1}},'/api/my-applications':{items:[]},
    '/api/conversations':{items:[{application_id:2,title:'Peinture',peer:'Charlie',subscription_active:0},{application_id:4,title:'Cuisine',peer:'Camille',subscription_active:1},{application_id:5,title:'Salon',peer:'Alex',subscription_active:1}]},
    '/api/notifications?unread_only=true':{unread:3,items:[2,5,4].map(id=>({id,event_type:'new_message',entity_id:id,message:'Nouveau message'}))},
-   '/api/conversations/5/messages':()=>{calls.push(5);return {items:[]}}
+   '/api/conversations/5/messages?limit=40':()=>{calls.push(5);return {items:[]}}
   },null,'http://localhost:8765/'+(role==='requester'?'particulier':'professionnel'));
   try{
    const priority=x.w.document.querySelector('.home-priority');
@@ -2793,5 +2799,61 @@ test('rereading a project preserves team, status and text filters on return',asy
   assert.equal(d.querySelector('[name=application_search]').value,'cui');
   assert.equal(d.activeElement.id,'application-9');
   assert.equal(d.querySelector('#application-8'),null);
+ }finally{x.close()}
+});
+
+test('conversation history and incoming messages meet in order, and drafts stay with their recipient',async()=>{
+ const route='/api/conversations/12/messages?limit=40';
+ const message=id=>({id,sender_id:2,body:'Message '+id,created_at:'2026-12-01T10:00:00Z'});
+ let poll;
+ const x=await boot({
+  '/api/conversations':{items:[
+   {application_id:12,title:'Cuisine',peer:'Alice'},
+   {application_id:13,title:'Toiture',peer:'Louis',subscription_active:0}
+  ]},
+  [route]:{items:[message(40),message(41)],next_before_id:40},
+  [route+'&before_id=40']:{items:[message(39)]},
+  [route+'&after_id=41']:{items:[message(42)],more_recent:true},
+  [route+'&after_id=42']:{items:[message(43)]},
+  '/api/conversations/13/messages?limit=40':{status:403,data:{detail:'Accès suspendu'}}
+ },w=>{
+  Object.defineProperty(w.document,'hidden',{value:false});
+  w.setInterval=fn=>{poll=fn;return 1};w.clearInterval=()=>{};
+ },'http://localhost:8765/particulier#conversations');
+ try{
+  const w=x.w,d=w.document;
+  const [first,second]=d.querySelectorAll('.conversation-choice');
+  assert.match(second.textContent,/Accès de test inactif/);
+  first.click();await tick();
+  savedButton(w,'Afficher les messages précédents','.chat').click();await tick();
+  poll();await tick();
+  savedButton(w,'Afficher les messages suivants','.chat').click();await tick();
+  assert.deepEqual([...d.querySelectorAll('.chat-log .case-text')].map(n=>n.textContent),[39,40,41,42,43].map(n=>'Message '+n));
+  assert.equal(x.calls.filter(c=>c.url===route).length,1);
+  input(w,'.chat textarea','Bonjour Alice');
+  second.click();await tick();
+  assert.equal(d.querySelector('.chat textarea').value,'');
+  assert.equal(d.querySelector('.chat-log').textContent,'');
+  first.click();await tick();
+  assert.equal(d.querySelector('.chat textarea').value,'Bonjour Alice');
+  assert.match(d.querySelector('.chat-send-status').textContent,/Brouillon retrouvé/);
+  assert.equal(x.calls.some(c=>c.method==='POST'),false);
+ }finally{x.close()}
+});
+
+test('confirmation of an in-flight message preserves the following draft',async()=>{
+ let confirm;
+ const x=await boot({
+  '/api/conversations/12/messages?limit=40':{items:[]},
+  'POST /api/conversations/12/messages':()=>new Promise(resolve=>{confirm=resolve})
+ });
+ try{
+  const w=x.w,d=w.document,holder=d.createElement('section');d.body.append(holder);
+  await w.openChat(holder,{application_id:12,peer:'Alice',title:'Cuisine'});
+  input(w,'.chat-compose textarea','Premier message');submit(w,'.chat-compose');
+  await tick();input(w,'.chat-compose textarea','Deuxième message');
+  confirm({id:9});await tick();
+  assert.equal(holder.querySelector('textarea').value,'Deuxième message');
+  assert.equal(x.calls.filter(c=>c.method==='POST').length,1);
  }finally{x.close()}
 });

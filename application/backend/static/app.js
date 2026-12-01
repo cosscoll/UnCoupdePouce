@@ -1313,11 +1313,12 @@ async function renderConversations(n,{conversationId}={}){
  const chat=el('section',{class:'chat','aria-label':'Conversation choisie'},el('p',{text:'Choisissez un échange pour retrouver les messages.'}));
  n.append(el('div',{class:'messages'},sidebar,chat));
  let selected=null;
- const buttons=new Map();
+ const buttons=new Map(),drafts=new Map();
  function select(a){
+  if((acting&&selected!==null)||selected===a.application_id)return;
   selected=a.application_id;
   for(const [id,control] of buttons)control.setAttribute('aria-pressed',String(id===selected));
-  openChat(chat,a);
+  openChat(chat,a,drafts);
   if(chat.isConnected)chat.querySelector('h3').focus();
  }
  function draw(){
@@ -1329,6 +1330,12 @@ async function renderConversations(n,{conversationId}={}){
    const control=button(a.title+' · '+a.peer,()=>select(a),'conversation-choice');
    control.setAttribute('aria-pressed',String(a.application_id===selected));
    control.setAttribute('aria-label','Ouvrir la conversation du projet '+a.title+' avec '+a.peer);
+   const lock=a.linked_profile_id&&!a.linked_active?'Profil artisan inactif':
+    a.subscription_active!=null&&!a.subscription_active?'Accès de test inactif':'';
+   if(lock){
+    control.append(el('small',{text:' · '+lock}));
+    control.setAttribute('aria-label',control.getAttribute('aria-label')+' · '+lock);
+   }
    buttons.set(a.application_id,control);list.append(control);
   }
   if(!matches.length)list.append(el('p',{class:'hint',text:'Aucune conversation ne correspond à cette recherche.'}));
@@ -1336,7 +1343,7 @@ async function renderConversations(n,{conversationId}={}){
  filter.addEventListener('input',draw);draw();
  if(requested)select(requested);
 }
-async function openChat(n,a){
+async function openChat(n,a,drafts=new Map()){
   const epoch=++chatEpoch;clearInterval(chatTimer);chatTimer=null;clear(n);
   const actor=appState.user,session=appState.csrf;
   const valid=()=>epoch===chatEpoch&&actor===appState.user&&session===appState.csrf;
@@ -1350,10 +1357,20 @@ async function openChat(n,a){
   const form=el('form',{class:'chat-compose'},input,help,sendStatus,send);
   const status=el('p',{class:'status-note chat-status',role:'status',hidden:true});
   const retry=button('Réessayer de charger les messages',()=>refresh());retry.hidden=true;
-  n.append(log,status,retry,form,el('div',{class:'chat-help-actions'},
+  const older=button('Afficher les messages précédents',()=>refresh(true));older.hidden=true;
+  const newer=button('Afficher les messages suivants',()=>refresh());newer.hidden=true;
+  n.append(older,log,newer,status,retry,form,el('div',{class:'chat-help-actions'},
    button('Signaler cette conversation',()=>report('conversation',a.application_id),'link'),
    button('Contacter l’assistance',()=>go('support'),'link')));
-  let last='',pending=null,busy=false,blocked=true,timer=null,sending=false;
+  const draft=drafts.get(a.application_id);
+  textarea.value=draft?.text||'';
+  if(draft)sendStatus.textContent='Brouillon retrouvé dans cette conversation.';
+  let pending=draft?.pending||null,busy=false,blocked=true,timer=null,sending=false;
+  let before=null,latest=null;
+  function remember(){
+   if(textarea.value)drafts.set(a.application_id,{text:textarea.value,pending});
+   else drafts.delete(a.application_id);
+  }
   function updateSend(){
    if(!valid())return;
    const text=textarea.value.trim();
@@ -1362,39 +1379,54 @@ async function openChat(n,a){
   }
   textarea.addEventListener('input',()=>{
    if(pending&&pending.body!==textarea.value.trim()){pending=null;sendStatus.textContent=''}
-   updateSend();
+   remember();updateSend();
   });
   function stop(){if(timer)clearInterval(timer);if(chatTimer===timer)chatTimer=null;timer=null}
   function poll(){if(!timer&&valid()){timer=setInterval(()=>{if(!valid()||!document.contains(n))stop();else if(!document.hidden)refresh()},7000);chatTimer=timer}}
-  async function refresh(){
-    if(!valid()||busy)return;busy=true;retry.disabled=true;
-    try{
-      const r=await api('/conversations/'+a.application_id+'/messages');if(!valid())return;
-      blocked=false;status.hidden=true;retry.hidden=true;
-      const key=JSON.stringify(r);
-      if(key!==last){last=key;clear(log);
-        if(!r.items.length)log.append(el('p',{class:'muted small',text:'Présentez-vous et posez vos premières questions.'}));
-        for(const x of r.items)log.append(el('div',{class:'bubble '+(x.sender_id===appState.user.id?'mine':'')},el('p',{class:'case-text',text:x.body}),el('time',{text:new Date(x.created_at).toLocaleString('fr-FR',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}),x.id?button('Signaler ce message',()=>report('message',x.id),'link report-message'):null));
-        log.scrollTop=log.scrollHeight;
-      }
-      poll();
-    }catch(e){
-      if(!valid())return;stop();blocked=true;
-      if(e.status===403||e.status===404){clear(log);last='';}
-      status.textContent=e.message+' Votre saisie reste dans cette page. Aucun message n’est renvoyé automatiquement.';
-      status.hidden=false;retry.hidden=false;
-    }finally{busy=false;retry.disabled=false;updateSend()}
+  function bubble(x){
+   return el('div',{class:'bubble '+(x.sender_id===actor.id?'mine':'')},el('p',{class:'case-text',text:x.body}),el('time',{text:new Date(x.created_at).toLocaleString('fr-FR',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}),x.id?button('Signaler ce message',()=>report('message',x.id),'link report-message'):null);
+  }
+  async function refresh(history=false){
+   if(!valid()||busy||(history&&!before))return;
+   busy=true;retry.disabled=older.disabled=newer.disabled=true;
+   const cursor=history?'&before_id='+before:latest?'&after_id='+latest:'';
+   try{
+    const r=await api('/conversations/'+a.application_id+'/messages?limit=40'+cursor);
+    if(!valid())return;
+    blocked=false;status.hidden=true;retry.hidden=true;
+    const atBottom=log.scrollHeight-log.scrollTop-log.clientHeight<48;
+    const first=!latest&&!history;
+    if(first)clear(log);
+    const messages=r.items.map(bubble);
+    if(history){
+     const height=log.scrollHeight,top=log.scrollTop;
+     log.prepend(...messages);log.scrollTop=top+log.scrollHeight-height;
+    }else{
+     log.append(...messages);
+     if(r.items.length)latest=r.items[r.items.length-1].id;
+     if(first&&!messages.length)log.append(el('p',{class:'muted small',text:'Présentez-vous et posez vos premières questions.'}));
+     if(first||atBottom)log.scrollTop=log.scrollHeight;
+     newer.hidden=!r.more_recent;
+    }
+    if(history||first){before=r.next_before_id;older.hidden=!before}
+    poll();
+   }catch(e){
+    if(!valid())return;stop();blocked=true;
+    if(e.status===403||e.status===404){clear(log);before=latest=null;older.hidden=newer.hidden=true;}
+    status.textContent=e.message+' Votre saisie reste dans cette page. Aucun message n’est renvoyé automatiquement.';
+    status.hidden=false;retry.hidden=false;
+   }finally{busy=false;retry.disabled=older.disabled=newer.disabled=false;updateSend()}
   }
   form.addEventListener('submit',async e=>{
     e.preventDefault();if(acting||blocked||sending||!valid())return;
     const body=textarea.value.trim();if(!body||body.length>2000)return;
     if(!pending||pending.body!==body)pending={body,key:crypto.randomUUID()};
-    sending=true;sendStatus.textContent='Envoi en cours…';updateSend();
+    remember();sending=true;sendStatus.textContent='Envoi en cours…';updateSend();
     try{
      const result=await action(()=>api('/conversations/'+a.application_id+'/messages',{method:'POST',body:{body},idempotencyKey:pending.key}));
      if(!valid())return;
      if(result){
-      pending=null;form.reset();sendStatus.textContent='Message confirmé par le serveur.';
+      pending=null;if(textarea.value.trim()===body)form.reset();remember();sendStatus.textContent='Message confirmé par le serveur.';
       await refresh();
      }else{
       sendStatus.textContent='Envoi non confirmé. Vérifiez les messages avant de réessayer ; le même identifiant d’envoi sera réutilisé.';
@@ -1867,6 +1899,7 @@ $('#release-notes').addEventListener('click',()=>{
    el('li',{text:'Depuis les notifications et les tableaux de bord, ouvrez la candidature concernée. Dans Mes candidatures, combinez un statut avec le nom du chantier, la ville, le métier ou le nom de l’artisan.'}),
    el('li',{text:'Accueil particulier : une prochaine étape adaptée à vos annonces, brouillons ou conversations. Les statistiques sont dans « Voir toute mon activité ».'}),
    el('li',{text:'Accueil professionnel : accès direct aux chantiers et à l’action prioritaire selon votre profil et vos candidatures.'}),
+   el('li',{text:'Messagerie privée : retrouvez les 40 derniers messages, remontez les échanges précédents et conservez votre saisie quand vous changez de conversation dans cette rubrique.'}),
    el('li',{text:'Menu professionnel : quatre rubriques principales ; favoris, entreprise, compte et autres fonctions dans « Mon activité et réglages ».'}),
    el('li',{text:'Recherche : filtres particuliers et professionnels séparés ; métier et commune visibles en premier pour les professionnels.'}),
    el('li',{text:'Artisans : spécialités et zones plus lisibles ; informations détaillées repliables et vérifications non réalisées clairement signalées.'}),
@@ -1893,7 +1926,7 @@ $('#release-notes').addEventListener('click',()=>{
    el('li',{text:'Mes projets : un tableau de suivi affiche vos brouillons et les annonces ouvertes, sélectionnées ou terminées avec des raccourcis qui appliquent les filtres correspondants.'}),
    el('li',{text:'Annonce de chantier : renseignez une surface, une longueur, une largeur ou une hauteur dans l’étape « Les détails ». Ces mesures facultatives sont enregistrées avec le brouillon, visibles dans le projet et modifiables avant sélection.'})
   ),
-  el('p',{class:'small muted',text:'Version 2026.11.30. Les modifications concernent les espaces connectés. Une partie des informations est accessible après ouverture des sections repliables.'})
+  el('p',{class:'small muted',text:'Version 2026.12.01. Les modifications concernent les espaces connectés. Une partie des informations est accessible après ouverture des sections repliables.'})
  );
  showDialog('Les nouveautés UX/UI d’UCP',details);
 });

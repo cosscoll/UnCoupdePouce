@@ -60,3 +60,48 @@ def test_project_detail_returns_only_the_viewers_application(setup):
     assert v['other'].get(path).status_code==404
     assert call(v['pro'],v['pcsrf'],'post',f'/api/applications/{aid}/withdraw').status_code==200
     assert v['pro'].get(path).json()['own_application']=={'id':aid,'status':'withdrawn'}
+
+
+def test_message_pagination_keeps_each_private_history_complete(setup):
+    v=setup
+    approve(v,paid=True)
+    conversations=[]
+    for _ in range(2):
+        pid=project(v)
+        aid=v['call'](v['pro'],v['pcsrf'],'post',f'/api/projects/{pid}/apply').json()['id']
+        assert v['call'](v['requester'],v['rcsrf'],'post',f'/api/applications/{aid}/accept').status_code==200
+        conversations.append(aid)
+
+    def insert(start,end):
+        with v['mod'].connect() as db:
+            for number in range(start,end):
+                for thread in conversations:
+                    db.execute('INSERT INTO messages(application_id,sender_id,body,created_at) VALUES(?,?,?,?)',
+                               (thread,v['rid'],f'{thread}-{number}','2026-12-01T10:00:00Z'))
+
+    insert(0,85)
+    path=f'/api/conversations/{conversations[0]}/messages'
+    latest=v['requester'].get(path,params={'limit':40}).json()
+    assert len(latest['items'])==40
+    insert(85,92)  # Incoming messages while the participant is reading older pages.
+    rows=latest['items'][:]
+    cursor=latest['next_before_id']
+    while cursor:
+        older=v['pro'].get(path,params={'limit':40,'before_id':cursor}).json()
+        rows=older['items']+rows
+        cursor=older['next_before_id']
+    for more in (True,True,False):
+        newer=v['pro'].get(path,params={'after_id':rows[-1]['id'],'limit':3}).json()
+        assert newer['more_recent'] is more
+        rows.extend(newer['items'])
+    assert [row['body'] for row in rows]==[f'{conversations[0]}-{i}' for i in range(92)]
+    assert v['pro'].get(path).json()=={'items':rows}
+    assert v['pro'].get(path,params={'after_id':rows[-1]['id']}).json()['items']==[]
+    for params in ({'before_id':1,'after_id':1},{'limit':101},{'after_id':0}):
+        assert v['pro'].get(path,params=params).status_code==422
+    with v['mod'].connect() as db:
+        db.execute('UPDATE profiles SET subscription_active=0 WHERE user_id=?',(v['pid'],))
+    for cursor_name in ('before_id','after_id'):
+        params={cursor_name:rows[43]['id']}
+        assert v['intruder'].get(path,params=params).status_code==403
+        assert v['pro'].get(path,params=params).status_code==403

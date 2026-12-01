@@ -1262,11 +1262,31 @@ def check_conversation(c,aid,uid,allow_locked=False,*,allow_project_suspension=F
     return row
 
 @app.get('/api/conversations/{aid}/messages')
-def read_messages(aid:int,user=Depends(get_user)):
+def read_messages(aid:int,user=Depends(get_user),
+                  limit:Annotated[int|None,Query(ge=1,le=100)]=None,
+                  before_id:Annotated[int|None,Query(ge=1,le=9223372036854775807)]=None,
+                  after_id:Annotated[int|None,Query(ge=1,le=9223372036854775807)]=None):
     with authenticated_db(user,write=False) as c:
         check_conversation(c,aid,user['id'])
-        items=c.execute('SELECT id,sender_id,body,created_at FROM messages WHERE application_id=? ORDER BY id',(aid,)).fetchall()
-    return {'items':[dict(x) for x in items]}
+        query='SELECT id,sender_id,body,created_at FROM messages WHERE application_id=?'
+        if before_id is not None and after_id is not None:error(422,'Choisissez un seul sens de lecture.')
+        if limit is None and before_id is None and after_id is None:
+            return {'items':[dict(row) for row in c.execute(query+' ORDER BY id',(aid,))]}
+        size=limit or 40
+        params=[aid]
+        if before_id is not None:
+            query+=' AND id<?'
+            params.append(before_id)
+        if after_id is not None:
+            query+=' AND id>?'
+            params.append(after_id)
+        order='ASC' if after_id is not None else 'DESC'
+        rows=c.execute(query+' ORDER BY id '+order+' LIMIT ?',(*params,size+1)).fetchall()
+        page=rows[:size]
+        if after_id is None:page.reverse()
+        return {'items':[dict(row) for row in page],
+                'next_before_id':page[0]['id'] if after_id is None and len(rows)>size else None,
+                'more_recent':after_id is not None and len(rows)>size}
 
 @app.post('/api/conversations/{aid}/messages',status_code=201)
 def send_message(aid:int,body:Message,request:Request,user=Depends(get_user)):
