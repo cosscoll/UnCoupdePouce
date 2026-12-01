@@ -101,6 +101,30 @@ def test_browser_notification_to_chantier_on_phone_and_desktop(setup):
                     assert script("return document.querySelector('.chat-compose textarea').value")==draft
                     assert script("return document.querySelectorAll('.chat-log .bubble').length")==2
                     assert script('return document.documentElement.scrollWidth <= innerWidth')
+                    if role=='requester':
+                        # Compare an individual application with a managed team on a fresh project.
+                        second=project(v)
+                        approve(v,who='intruder',paid=True)
+                        call=v['call']
+                        assert call(v['intruder'],v['icsrf'],'post','/api/enterprise',json={'label':'Atelier fictif'}).status_code==201
+                        member=call(v['intruder'],v['icsrf'],'post','/api/enterprise/artisans',
+                                    json={'alias':'Équipe zinc','trades':['plomberie'],'zones':['Toulouse']}).json()['id']
+                        assert call(v['pro'],v['pcsrf'],'post',f'/api/projects/{second}/apply').status_code==201
+                        linked=call(v['intruder'],v['icsrf'],'post',f'/api/projects/{second}/apply-linked/{member}').json()['id']
+                        script(f"return projectDetail({{id:{second}}})")
+                        wait_for(lambda:script("return document.querySelectorAll('.candidate-choice input').length===2"))
+                        script("document.querySelectorAll('.candidate-choice input').forEach(check=>check.click())")
+                        click('Comparer les profils sélectionnés')
+                        wait_for(lambda:script("return document.querySelectorAll('.comparison-card').length===2"))
+                        label=script("return [...document.querySelectorAll('.comparison-card .primary')].find(b=>b.textContent.includes('Équipe zinc')).textContent")
+                        click(label,'dialog')
+                        click('Revenir au comparatif','dialog')
+                        click(label,'dialog')
+                        click('Confirmer','dialog')
+                        wait_for(lambda:script("return document.querySelector('.chat')?.textContent.includes('Profil retenu : Équipe zinc')"))
+                        rows=v['requester'].get(f'/api/projects/{second}/applications').json()['items']
+                        assert [row['id'] for row in rows if row['status']=='accepted']==[linked]
+                        assert sum(row['status']=='rejected' for row in rows)==1
                 finally:
                     wd.delete(session)
     finally:

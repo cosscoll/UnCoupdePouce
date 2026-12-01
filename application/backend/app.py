@@ -1264,7 +1264,7 @@ def conversations(user=Depends(get_user)):
             return {'items':[]}
         items=c.execute(f"""SELECT applications.id AS application_id,projects.title,users.name AS peer,
                    profiles.subscription_active,applications.linked_profile_id,linked.is_active AS linked_active,
-                   projects.id AS project_id,recent.created_at AS last_message_at
+                   linked.alias AS linked_artisan_alias,projects.id AS project_id,recent.created_at AS last_message_at
                FROM applications JOIN projects ON applications.project_id=projects.id
                JOIN users ON users.id={peer} JOIN profiles ON profiles.user_id=applications.professional_id
                LEFT JOIN enterprise_artisans linked ON linked.id=applications.linked_profile_id
@@ -1281,7 +1281,7 @@ def conversations(user=Depends(get_user)):
             try:check_conversation(c,item['application_id'],user['id'],allow_locked=True)
             except HTTPException as exc:
                 if exc.status_code not in (403,404):raise
-            else:visible.append(restrict_public_fields(dict(item),{'title':'Projet','peer':'Compte participant'}))
+            else:visible.append(restrict_public_fields(dict(item),{'title':'Projet','peer':'Compte participant','linked_artisan_alias':'Profil artisan'}))
     return {'items':visible}
 
 def check_conversation(c,aid,uid,allow_locked=False,*,allow_project_suspension=False):

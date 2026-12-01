@@ -2308,7 +2308,7 @@ test('beta feedback preserves form contents after a server error',async()=>{
 test('UX release: clearly labelled 2026-12-01 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
  assert.match(html,/Messagerie et notifications par sujet · 1er décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-chantier-chat-20261201'));
+ assert.ok(html.includes('/assets/app.js?v=ucp-comparatif-20261201'));
  assert.ok(html.includes('/assets/style.css?v=ucp-notifications-20261201'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
@@ -2913,5 +2913,33 @@ test('chat brief ignores a late response and retries without losing the current 
   assert.equal(d.querySelector('#dialog a').getAttribute('href'),'/api/v4/photos/7');
   assert.equal(holder.querySelector('textarea').value,'Brouillon de réponse');
   assert.equal(x.calls.filter(c=>c.method==='POST').length,0);
+ }finally{x.close()}
+});
+
+test('choose the exact team member from the comparison, go back, then confirm and open its conversation',async()=>{
+ const x=await boot({
+  'POST /api/applications/82/accept':{ok:true},
+  '/api/conversations':{items:[{application_id:82,title:'Toiture',peer:'Atelier',linked_artisan_alias:'Équipe zinc'}]},
+  '/api/conversations/82/messages?limit=40':{items:[]}
+ });
+ try{
+  const w=x.w,d=w.document,box=d.querySelector('#view');
+  const apps=[{id:80,status:'pending',eligible_for_selection:false,professional_name:'Inactif'},
+   {id:82,status:'pending',professional_name:'Atelier',linked_artisan_alias:'Équipe zinc'}];
+  w.renderCandidateCards(box,apps,null,false,true,'Toiture');
+  for(const c of box.querySelectorAll('.candidate-choice input')){c.checked=true;c.dispatchEvent(new w.Event('change'))}
+  savedButton(w,'Comparer les profils sélectionnés','#view').click();await tick();
+  assert.equal(d.querySelectorAll('.comparison-card .primary').length,1);
+  savedButton(w,'Choisir Atelier · Équipe zinc','#dialog').click();
+  assert.match(d.querySelector('#dialog-content').textContent,/Atelier · Équipe zinc.*Toiture/);
+  savedButton(w,'Revenir au comparatif','#dialog').click();
+  assert.equal(d.querySelectorAll('.comparison-card').length,2);
+  assert.equal(x.calls.filter(c=>c.method==='POST').length,0);
+  savedButton(w,'Choisir Atelier · Équipe zinc','#dialog').click();
+  savedButton(w,'Confirmer','#dialog').click();await tick();
+  assert.deepEqual(x.calls.filter(c=>c.method==='POST').map(c=>c.url),['/api/applications/82/accept']);
+  assert.match(d.querySelector('.chat').textContent,/Profil retenu : Équipe zinc/);
+  input(w,'.conversation-search-label input','equipe zinc');
+  assert.equal(d.querySelectorAll('.conversation-choice').length,1);
  }finally{x.close()}
 });

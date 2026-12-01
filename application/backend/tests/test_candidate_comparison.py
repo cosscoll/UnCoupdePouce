@@ -36,3 +36,23 @@ def test_closed_project_never_offers_candidate_selection(setup):
     assert v['call'](v['requester'],v['rcsrf'],'post',f'/api/projects/{pid}/close').status_code==200
     data=v['requester'].get(f'/api/projects/{pid}/applications').json()['items'][0]
     assert data['eligible_for_selection'] is False
+
+
+def test_selected_team_alias_follows_the_conversation_and_historical_contacts_are_masked(setup):
+    v=setup
+    approve(v,paid=True)
+    job=project(v)
+    def create(path,**data):
+        return v['call'](v['pro'],v['pcsrf'],'post',path,json=data)
+    assert create('/api/enterprise',label='Atelier fictif').status_code==201
+    member=create('/api/enterprise/artisans',alias='Équipe zinc',trades=['plomberie'],zones=['Toulouse']).json()['id']
+    aid=create(f'/api/projects/{job}/apply-linked/{member}').json()['id']
+    assert v['call'](v['requester'],v['rcsrf'],'post',f'/api/applications/{aid}/accept').status_code==200
+    def thread(client):
+        return client.get('/api/conversations').json()['items'][0]
+    for client in (v['requester'],v['pro']):
+        assert thread(client)['linked_artisan_alias']=='Équipe zinc'
+    with v['mod'].connect() as db:
+        db.execute('UPDATE enterprise_artisans SET alias=? WHERE id=?',('contact@example.org',member))
+    assert thread(v['requester'])['linked_artisan_alias']=='Profil artisan'
+    assert v['other'].get('/api/conversations').json()['items']==[]
