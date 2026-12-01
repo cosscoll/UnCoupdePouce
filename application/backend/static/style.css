@@ -616,3 +616,8 @@ body[data-space=professional] .home-priority .eyebrow{color:#a04608}
 .beta-admin-profile-actions button{white-space:normal}
 .beta-admin-overview>.outline{margin-top:15px}
 @media(max-width:480px){.beta-admin-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+.notification-actions:empty{display:none}
+@media(max-width:680px){
+ .notification-actions button{width:100%;min-height:44px;scroll-margin-block:80px}
+}

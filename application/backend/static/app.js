@@ -1633,8 +1633,9 @@ async function renderNotifications(n){
   if(readers.has(note.id))return;
   const flag=el('span',{class:'chip '+(!note.read_at?'violet':''),text:note.read_at?'Lue':'Non lue'});
   const card=el('article',{class:'item'},el('p',{text:note.message}),el('time',{class:'small muted',text:new Date(note.created_at).toLocaleString('fr-FR')}),flag);
+  const actions=el('div',{class:'row notification-actions'});
   const shortcut=notificationShortcut(note);
-  if(shortcut)card.append(shortcut);
+  if(shortcut)actions.append(shortcut);
   let done=!!note.read_at;const read=button('Marquer comme lue',async()=>{
    if(done||!valid())return;
    const result=await action(()=>api('/notifications/'+note.id+'/read'+(appliedTopic==='all'?'':'?topic='+appliedTopic),{method:'POST'}));
@@ -1643,7 +1644,7 @@ async function renderNotifications(n){
   });
   read.setAttribute('aria-label','Marquer comme lue : '+note.message);
   function finishRead(){done=true;read.remove();flag.textContent='Lue';flag.className='chip';if(appliedFilter==='unread'){card.remove();readers.delete(note.id)}}
-  if(!done)card.append(read);readers.set(note.id,finishRead);list.append(card);
+  if(!done)actions.append(read);card.append(actions);readers.set(note.id,finishRead);list.append(card);
  }
  async function load(reset){
   if(!valid())return false;

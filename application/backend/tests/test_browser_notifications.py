@@ -64,12 +64,15 @@ def test_browser_notification_to_chantier_on_phone_and_desktop(setup):
                 resp=wd.post('/session',json={'capabilities':{'alwaysMatch':{'browserName':'chrome','goog:chromeOptions':options}}})
                 session='/session/'+resp.raise_for_status().json()['value']['sessionId']
                 def post(path,data):
-                    return wd.post(session+path,json=data).raise_for_status().json()['value']
+                    resp=wd.post(session+path,json=data)
+                    assert resp.is_success,resp.json()['value'].get('message')
+                    return resp.json()['value']
                 def script(source):
                     return post('/execute/sync',{'script':source,'args':[]})
                 def click(text):
-                    selector=f"//button[normalize-space(.)='{text}']"
+                    selector=f"//*[@id='view']//button[normalize-space(.)='{text}']"
                     element=post('/element',{'using':'xpath','value':selector})
+                    post('/execute/sync',{'script':"arguments[0].scrollIntoView({block:'center',behavior:'instant'})",'args':[element]})
                     post('/element/'+next(iter(element.values()))+'/click',{})
                 try:
                     post('/goog/cdp/execute',{'cmd':'Emulation.setDeviceMetricsOverride','params':{

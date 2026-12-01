@@ -2309,7 +2309,8 @@ test('UX release: clearly labelled 2026-12-01 version and versioned static asset
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
  assert.match(html,/Messagerie et notifications par sujet · 1er décembre 2026/);
  assert.ok(html.includes('/assets/app.js?v=ucp-notifications-20261201'));
- for(const name of ['style.css','analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
+ assert.ok(html.includes('/assets/style.css?v=ucp-notifications-20261201'));
+ for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
  }
  const x=await boot();
