@@ -113,6 +113,15 @@ def test_browser_notification_to_chantier_on_phone_and_desktop(setup):
                         assert script("return document.querySelector('[name=application_status]').value")=='chat_ready'
                         assert script("return document.querySelector('[name=application_search]').value")=='installation'
                         assert script('return document.documentElement.scrollWidth <= innerWidth')
+                        access=f'/api/admin/professionals/{v["pid"]}'
+                        assert v['call'](v['admin'],v['admcsrf'],'post',access+'/revoke-test-subscription').status_code==200
+                        post('/url',{'url':base+'/professionnel#professional-home'})
+                        wait_for(lambda:script("return document.querySelector('.home-priority')?.textContent.includes('l’échange est indisponible')"))
+                        click('Consulter la candidature')
+                        wait_for(lambda:script(f"return document.activeElement.id==='application-{aid}'"))
+                        assert script("return document.querySelector('[name=application_status]').value")=='chat_blocked'
+                        assert script("return document.activeElement.textContent.includes('Contacter l’assistance')")
+                        assert v['call'](v['admin'],v['admcsrf'],'post',access+'/activate-test-subscription').status_code==200
                     if role=='requester':
                         # Compare an individual application with a managed team on a fresh project.
                         second=project(v)

@@ -2305,10 +2305,10 @@ test('beta feedback preserves form contents after a server error',async()=>{
  }finally{x.close()}
 });
 
-test('UX release: clearly labelled 2026-12-01 version and versioned static assets are present',async()=>{
+test('UX release: clearly labelled 2026-12-02 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
- assert.match(html,/Messagerie et notifications par sujet · 1er décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-suivi-artisan-20261201'));
+ assert.match(html,/Suivi des chantiers sélectionnés · 2 décembre 2026/);
+ assert.ok(html.includes('/assets/app.js?v=ucp-accueil-artisan-20261202'));
  assert.ok(html.includes('/assets/style.css?v=ucp-notifications-20261201'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
@@ -2329,7 +2329,7 @@ test('UX release: clearly labelled 2026-12-01 version and versioned static asset
   assert.match(x.w.document.querySelector('#dialog').textContent,/toucher extérieur/);
   assert.match(x.w.document.querySelector('#dialog').textContent,/681 à 960 pixels/);
   assert.match(x.w.document.querySelector('#dialog').textContent,/Bêta privée : un guide de parcours/);
-  assert.match(x.w.document.querySelector('#dialog').textContent,/2026\.12\.01/);
+  assert.match(x.w.document.querySelector('#dialog').textContent,/2026\.12\.02/);
  }finally{x.close()}
 });
 
@@ -3042,5 +3042,32 @@ for(const conflict of [false,true])test('withdrawal preserves the filtered list 
   assert.equal(d.querySelector('#dialog').open,false);assert.equal(d.querySelector('#application-41'),null);
   assert.equal(d.querySelector('[name=application_status]').value,'pending');assert.equal(d.querySelector('[name=application_search]').value,'zinc');
   assert.equal(x.calls.filter(c=>c.method==='POST').length,1);
+ }finally{x.close()}
+});
+
+test('professional home groups blocked active selections and opens only those applications',async()=>{
+ const app=(id,title,status,conversation_state,project_status='selected')=>({id,title,status,conversation_state,project_status,town:'Toulouse',trade:'plomberie'});
+ const items=[app(1,'Cuisine','accepted','test_access_required'),app(2,'Toiture','accepted','project_suspended'),
+  app(3,'Salon','accepted','available'),app(4,'Clôturé','accepted','closed','closed')];
+ const x=await boot({'/api/session':{id:2,name:'Artisan',role:'professional',csrf:'test'},
+  '/api/my-applications':{items},'/api/my-profile':{profile:{approved:1}},'/api/conversations':{items:[{application_id:3,subscription_active:1}]},
+  '/api/notifications?unread_only=true':{items:[],unread:0}},null,'http://localhost:8765/professionnel#professional-home');
+ try{
+  const w=x.w,d=w.document;assert.match(d.querySelector('.home-priority').textContent,/2 sélections/);
+  savedButton(w,'Voir les sélections concernées','.home-priority').click();await tick();
+  assert.equal(d.querySelector('[name=application_status]').value,'chat_blocked');
+  assert.deepEqual([...d.querySelectorAll('#view .panel[id]')].map(e=>e.id),['application-1','application-2']);
+ }finally{x.close()}
+});
+
+test('professional home opens the only available conversation directly when there is no unread notice',async()=>{
+ const x=await boot({'/api/session':{id:2,name:'Artisan',role:'professional',csrf:'test'},
+  '/api/my-applications':{items:[]},'/api/my-profile':{profile:{approved:1}},'/api/notifications?unread_only=true':{items:[],unread:0},
+  '/api/conversations':{items:[{application_id:5,subscription_active:1,title:'Plafond',peer:'Camille'}]},
+  '/api/conversations/5/messages?limit=40':{items:[]}},null,'http://localhost:8765/professionnel#professional-home');
+ try{
+  const w=x.w,d=w.document;assert.match(d.querySelector('.home-priority').textContent,/Plafond · Camille/);
+  savedButton(w,'Ouvrir la conversation','.home-priority').click();await tick();
+  assert.equal(d.activeElement,d.querySelector('.chat h3'));assert.match(d.activeElement.textContent,/Camille/);
  }finally{x.close()}
 });

@@ -235,8 +235,13 @@ async function render(options={}){
   await f(fragment,options);if(epoch===renderEpoch)target.replaceChildren(...fragment.childNodes);
  }catch(e){if(epoch===renderEpoch){clear(target);viewError(target,e)}}
 }
+function conversationAccessible(c){return !!c.subscription_active&&(!c.linked_profile_id||!!c.linked_active)}
+function applicationChatStatus(a){
+ if(a.status!=='accepted'||a.project_status==='closed')return null;
+ return a.conversation_state==='available'?'chat_ready':'chat_blocked';
+}
 function latestNotifiedConversation(notices,conversations){
- const available=new Map(conversations.filter(c=>c.subscription_active&&(!c.linked_profile_id||c.linked_active)).map(c=>[c.application_id,c]));
+ const available=new Map(conversations.filter(conversationAccessible).map(c=>[c.application_id,c]));
  for(const note of notices||[]){
   if(note.event_type==='new_message'&&!note.read_at&&available.has(note.entity_id))return available.get(note.entity_id);
  }
@@ -406,7 +411,7 @@ async function renderProfessionalHome(n){
   {key:'projects',title:'Chantiers sans candidature',view:'projects',label:'Voir les chantiers',count:()=>snapshot.projects.items.filter(p=>p.status==='open'&&!p.own_application).length},
   {key:'applications',title:'Candidatures en attente',view:'applications',filter:'pending',label:'Suivre',count:()=>snapshot.applications.items.filter(a=>a.status==='pending'&&a.project_status!=='closed').length},
   {key:'applications',title:'Candidatures sélectionnées',view:'applications',filter:'accepted',label:'Suivre',count:()=>snapshot.applications.items.filter(a=>a.status==='accepted'&&a.project_status!=='closed').length},
-  {key:'conversations',title:'Conversations accessibles',view:'conversations',label:'Voir les messages',count:()=>snapshot.conversations.items.filter(c=>!!c.subscription_active&&(!c.linked_profile_id||c.linked_active)).length}
+  {key:'conversations',title:'Conversations accessibles',view:'conversations',label:'Voir les messages',count:()=>snapshot.conversations.items.filter(conversationAccessible).length}
  ];
  for(const metric of quickMetrics){
   metric.value=el('strong',{class:'pro-quick-count',text:'—'});
@@ -427,6 +432,9 @@ async function renderProfessionalHome(n){
   const profile=snapshot.profile?.profile,missions=snapshot.projects?.items||[],
    applications=snapshot.applications?.items||[],conversations=snapshot.conversations?.items||[];
   const message=latestNotifiedConversation(snapshot.notifications?.items,conversations);
+  const blocked=applications.filter(a=>applicationChatStatus(a)==='chat_blocked');
+  const accessible=conversations.filter(conversationAccessible);
+  const pending=applications.filter(a=>a.status==='pending'&&a.project_status!=='closed');
   let title,description,cta,run;
   if(snapshot.profile&&!profile){
    title='Complétez votre profil professionnel';
@@ -440,14 +448,27 @@ async function renderProfessionalHome(n){
    title='Un message à retrouver';
    description=message.title+' · '+message.peer;
    cta='Lire le message';run=()=>go('conversations',{conversationId:message.application_id});
-  }else if(conversations.some(c=>c.subscription_active&&(!c.linked_profile_id||c.linked_active))){
-   title='Vos conversations sont accessibles';
-   description='Retrouvez les projets pour lesquels un échange est disponible.';
-   cta='Ouvrir mes messages';run=()=>go('conversations');
-  }else if(applications.some(a=>a.status==='pending'&&a.project_status!=='closed')){
-   title='Vous avez une candidature en attente';
-   description='Suivez votre proposition pendant que le demandeur examine les profils.';
-   cta='Voir les candidatures en attente';run=()=>go('applications',{applicationFilter:'pending'});
+  }else if(blocked.length){
+   const single=blocked.length===1?blocked[0]:null;
+   const reasons={project_suspended:'Le demandeur a suspendu le chantier.',linked_inactive:'Le profil d’équipe retenu est inactif.',
+    test_access_required:'L’accès de test à la messagerie doit être activé.',unavailable:'Les échanges sont actuellement indisponibles.'};
+   title=single?'Votre candidature est retenue, l’échange est indisponible':blocked.length+' sélections avec une messagerie indisponible';
+   description=single?single.title+' · '+(reasons[single.conversation_state]||reasons.unavailable):'Retrouvez les chantiers concernés et le motif indiqué pour chacun.';
+   cta=single?'Consulter la candidature':'Voir les sélections concernées';
+   run=()=>go('applications',{applicationId:single?.id,applicationFilters:{status:'chat_blocked'}});
+  }else if(accessible.length){
+   const single=accessible.length===1?accessible[0]:null;
+   title=single?'Votre conversation est accessible':'Vos conversations sont accessibles';
+   description=single?single.title+' · '+single.peer:'Retrouvez les projets pour lesquels un échange est disponible.';
+   cta=single?'Ouvrir la conversation':'Ouvrir mes messages';run=()=>go('conversations',{conversationId:single?.application_id});
+  }else if(pending.length){
+   title=pending.length===1?'Vous avez une candidature en attente':pending.length+' candidatures en attente';
+   description=pending.length===1?pending[0].title:'Les demandeurs examinent les candidatures de ces chantiers.';
+   cta='Voir les candidatures en attente';run=()=>go('applications',{applicationFilter:'pending',applicationId:pending.length===1?pending[0].id:null});
+  }else if(!snapshot.projects){
+   title='Vos chantiers restent à charger';
+   description='Le nombre de chantiers disponibles n’a pas pu être vérifié.';
+   cta='Recharger mon accueil';run=()=>go('professional-home');
   }else{
    const count=missions.filter(p=>p.status==='open'&&!p.own_application).length;
    title=count?'Des chantiers correspondent à votre activité':'Recherchez votre prochain chantier';
@@ -471,10 +492,10 @@ async function renderProfessionalHome(n){
  const applications=section('Vos candidatures','applications',(data,node)=>{
   const active=data.items.filter(a=>a.project_status!=='closed');
   node.append(el('dl',{class:'overview-totals'},el('dt',{text:'En attente · projet non clôturé'}),el('dd',{text:active.filter(a=>a.status==='pending').length}),el('dt',{text:'Sélectionnées · projet non clôturé'}),el('dd',{text:active.filter(a=>a.status==='accepted').length})));
-  for(const a of data.items.slice(0,3))node.append(el('div',{class:'item'},el('h4',{text:a.title}),a.project_cancelled&&a.status==='rejected'?null:badge(a.status),a.project_status==='closed'?el('span',{class:'chip',text:a.project_cancelled?'Projet annulé':'Projet clôturé'}):null));
+  for(const a of data.items.slice(0,3))node.append(el('div',{class:'item'},el('h4',{text:a.title}),a.project_cancelled&&a.status==='rejected'?null:badge(a.status),a.project_status==='closed'?el('span',{class:'chip',text:a.project_cancelled?'Projet annulé':'Projet clôturé'}):null,button('Voir cette candidature',()=>go('applications',{applicationId:a.id}),'outline')));
  });
  const messages=section('Conversations accessibles','conversations',(data,node)=>{
-  const available=data.items.filter(a=>!!a.subscription_active&&(!a.linked_profile_id||!!a.linked_active));
+  const available=data.items.filter(conversationAccessible);
   node.append(el('strong',{class:'overview-count',text:available.length}),el('p',{class:'hint',text:'Après sélection et contrôle des droits de test. Ce compteur ne représente pas des messages non lus.'}));
   const locked=data.items.length-available.length;
   if(locked)node.append(el('p',{class:'status-note',text:locked+' échange(s) nécessitent une activation de test ou un profil lié actif.'}));
@@ -1333,10 +1354,8 @@ async function renderApplications(n,{applicationId,memberId,fromNotice,applicati
    control.querySelector('strong').textContent=profileItems.filter(statFilters[status]).length;
   }
   const terms=normalize(input.value.trim()).split(/\s+/).filter(Boolean);
-  const chatStatus=a=>a.status==='accepted'&&a.project_status!=='closed'?
-   (a.conversation_state==='available'?'chat_ready':'chat_blocked'):null;
   const byStatus=profileItems.filter(a=>value==='all'||(value==='closed'&&a.project_status==='closed')||
-   (chatStatus(a)===value)||(value==='cancelled'&&a.project_cancelled)||(value==='suspended'&&a.project_suspended)||(a.status===value&&(!['pending','accepted'].includes(value)||a.project_status!=='closed')));
+   (applicationChatStatus(a)===value)||(value==='cancelled'&&a.project_cancelled)||(value==='suspended'&&a.project_suspended)||(a.status===value&&(!['pending','accepted'].includes(value)||a.project_status!=='closed')));
   const visible=byStatus.filter(a=>{
    const description=normalize([a.title,a.town,trades[a.trade]||a.trade,a.linked_artisan_alias].filter(Boolean).join(' '));
    return terms.every(term=>description.includes(term));
@@ -2044,8 +2063,9 @@ $('#dialog').addEventListener('close',()=>{if($('#dialog').open)return;const pre
 $('#dialog-close').addEventListener('click',()=>$('#dialog').close());
 $('#release-notes').addEventListener('click',()=>{
  const details=el('div',{class:'release-notes-dialog'},
-  el('p',{text:'Mise à jour du 1er décembre 2026.'}),
+  el('p',{text:'Mise à jour du 2 décembre 2026.'}),
   el('ul',{},
+   el('li',{text:'Accueil professionnel : retrouvez les sélections dont la messagerie est indisponible et ouvrez la candidature concernée.'}),
    el('li',{text:'Mes candidatures : filtrez les sélections par accès à la messagerie et retrouvez vos filtres après un échange ou un retrait.'}),
    el('li',{text:'Mes projets : ouvrez directement les candidatures en attente et poursuivez leur examen sur le même chantier après un refus.'}),
    el('li',{text:'Candidatures : choisissez un artisan depuis le comparatif et retrouvez le profil retenu dans la conversation.'}),
@@ -2085,7 +2105,7 @@ $('#release-notes').addEventListener('click',()=>{
    el('li',{text:'Mes projets : un tableau de suivi affiche vos brouillons et les annonces ouvertes, sélectionnées ou terminées avec des raccourcis qui appliquent les filtres correspondants.'}),
    el('li',{text:'Annonce de chantier : renseignez une surface, une longueur, une largeur ou une hauteur dans l’étape « Les détails ». Ces mesures facultatives sont enregistrées avec le brouillon, visibles dans le projet et modifiables avant sélection.'})
   ),
-  el('p',{class:'small muted',text:'Version 2026.12.01. Les modifications concernent les espaces connectés. Une partie des informations est accessible après ouverture des sections repliables.'})
+  el('p',{class:'small muted',text:'Version 2026.12.02. Les modifications concernent les espaces connectés. Une partie des informations est accessible après ouverture des sections repliables.'})
  );
  showDialog('Les nouveautés UX/UI d’UCP',details);
 });
