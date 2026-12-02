@@ -1602,26 +1602,65 @@ function report(kind,id){const f=el('form',{},field('Que se passe-t-il ?','reaso
 
 
 function newSupportRequest(categories){
+  const epoch=renderEpoch;
   const form=el('form',{},el('p',{class:'hint',text:'Données fictives uniquement. Ne transmettez aucun mot de passe, code d’accès ou document personnel. Le support de préproduction ne promet aucun délai et n’envoie pas d’email.'}),
     field('Objet de votre demande','subject','text',{minlength:5,maxlength:120}),field('Thème','category','select',{options:{'':'Choisissez un thème',...categories}}),
     field('Expliquez votre demande','body','textarea',{minlength:10,maxlength:2000}),el('button',{type:'submit',class:'primary',text:'Envoyer ma demande'}));
-  form.addEventListener('submit',async e=>{e.preventDefault();const result=await action(()=>api('/v4/support',{method:'POST',body:formValue(form)}),'Demande enregistrée. Retrouvez son suivi dans Assistance.');if(result){$('#dialog').close();await render()}});
+  form.addEventListener('submit',async e=>{e.preventDefault();const result=await action(()=>api('/v4/support',{method:'POST',body:formValue(form)}),'Demande enregistrée. Retrouvez son suivi dans Assistance.');if(result&&epoch===renderEpoch&&form.isConnected&&$('#dialog').open){$('#dialog').close();await render()}});
   showDialog('Contacter le support',form);
 }
 async function renderOwnSupport(n){
-  const data=await api('/v4/support');
-  const box=panel('Demandes d’assistance','Pour une question générale liée à votre compte ou à l’utilisation de la plateforme.'),list=el('div'),more=el('div');
-  box.append(button('Nouvelle demande d’assistance',()=>newSupportRequest(data.categories),'primary'),button('Actualiser le suivi',()=>action(async()=>{await render();return {ok:true}})),list,more);n.append(box);
-  function draw(page){
-    if(!list.childNodes.length&&!page.items.length)list.append(el('p',{class:'muted',text:'Aucune demande d’assistance pour le moment.'}));
-    for(const t of page.items){const item=el('article',{class:'item'},el('h4',{text:'#'+t.id+' · '+t.subject}),
-      el('span',{class:'chip '+(t.status==='open'?'amber':'green'),text:t.status==='open'?'À examiner':'Réponse disponible'}),
-      el('p',{class:'small muted',text:(page.categories[t.category]||t.category)+' · '+new Date(t.created_at).toLocaleString('fr-FR')}),el('p',{class:'case-text',text:t.body}));
-      if(t.response)item.append(el('h4',{text:'Réponse du support'}),el('p',{class:'case-text',text:t.response}));list.append(item);
-    }
-    clear(more);if(page.next_before_id)more.append(button('Voir les demandes plus anciennes',()=>action(async()=>draw(await api('/v4/support?before_id='+page.next_before_id)))));
+  const epoch=renderEpoch,owner=appState.user,valid=()=>epoch===renderEpoch&&owner===appState.user;
+  const box=panel('Demandes d’assistance','Retrouvez une demande par son numéro ou affichez celles qui attendent une réponse.');
+  const filter=field('État de la demande','ticket_status','select',{required:false,options:{all:'Tous les états',open:'En attente',resolved:'Réponse disponible'}});
+  const number=el('input',{type:'text',name:'ticket_id',inputmode:'numeric',pattern:'[1-9][0-9]*',maxlength:19,placeholder:'Ex. 42'});
+  const form=el('form',{class:'row'},filter,el('label',{},el('span',{text:'Numéro de demande'}),number),
+    el('button',{type:'submit',class:'outline',text:'Rechercher'}),button('Afficher toutes mes demandes',reset));
+  const select=filter.querySelector('select'),list=el('div',{class:'support-ticket-list'}),more=el('div');
+  const status=el('p',{class:'hint',role:'status'}),summary=el('p',{class:'small muted support-ticket-summary',role:'status'});
+  let categories=null,sequence=0,applied={state:'all',id:''},shown=0;
+  const create=button('Nouvelle demande d’assistance',()=>newSupportRequest(categories),'primary');
+  create.disabled=true;
+  box.append(create,form,button('Actualiser le suivi',()=>load(applied)),summary,status,list,more);n.append(box);
+  function reset(){select.value='all';number.value='';number.setCustomValidity('');load({state:'all',id:''})}
+  number.addEventListener('input',()=>number.setCustomValidity(''));
+  form.addEventListener('submit',e=>{e.preventDefault();
+   const tooLarge=number.value.length===19&&number.value>'9223372036854775807';
+   number.setCustomValidity(tooLarge?'Vérifiez le numéro de votre demande.':'');
+   if(form.reportValidity())load({state:select.value,id:number.value.trim()})});
+  function card(t){
+   const item=el('article',{class:'item'},el('h4',{text:'#'+t.id+' · '+t.subject}),
+    el('span',{class:'chip '+(t.status==='open'?'amber':'green'),text:t.status==='open'?'À examiner':'Réponse disponible'}),
+    el('p',{class:'small muted',text:(categories[t.category]||t.category)+' · '+new Date(t.created_at).toLocaleString('fr-FR')}),el('p',{class:'case-text',text:t.body}));
+   if(t.response)item.append(el('h4',{text:'Réponse du support'}),el('p',{class:'case-text',text:t.response}));
+   return item;
   }
-  draw(data);
+  async function load(criteria,cursor=null){
+   const token=++sequence,query=new URLSearchParams();
+   if(criteria.state!=='all')query.set('status',criteria.state);
+   if(criteria.id)query.set('ticket_id',criteria.id);
+   if(cursor)query.set('before_id',cursor);
+   clear(more);status.textContent='Chargement des demandes…';
+   try{
+    const page=await api('/v4/support'+(query.size?'?'+query:''));
+    if(!valid()||token!==sequence)return;
+    if(!Array.isArray(page.items)||!page.categories)throw Error('Réponse incomplète');
+    categories=page.categories;create.disabled=false;
+    if(!cursor){clear(list);shown=0}
+    for(const t of page.items)list.append(card(t));
+    shown+=page.items.length;applied=criteria;
+    const label={all:'Tous les états',open:'En attente',resolved:'Réponse disponible'}[criteria.state];
+    summary.textContent=label+(criteria.id?' · Demande #'+criteria.id:'')+' · '+shown+' demande'+(shown>1?'s affichées':' affichée');
+    status.textContent='';
+    if(!shown)list.append(el('p',{class:'muted',text:criteria.id||criteria.state!=='all'?'Aucune demande ne correspond à ces critères.':'Aucune demande d’assistance pour le moment.'}));
+    if(page.next_before_id)more.append(button('Voir les demandes plus anciennes',()=>load(criteria,page.next_before_id)));
+   }catch(error){
+    if(!valid()||token!==sequence||error.stale||error.status===401)return;
+    status.textContent='Impossible de charger les demandes.'+(shown?' Les demandes déjà affichées restent consultables.':'');
+    more.append(button('Réessayer les demandes',()=>load(criteria,cursor)));
+   }
+  }
+  await load(applied);
 }
 async function renderSupportQueue(n){
   const data=await api('/v4/admin/support'),box=panel('Demandes d’assistance à examiner','Le détail n’est ouvert qu’après saisie d’un motif de consultation.'),list=el('div'),more=el('div');
@@ -1648,10 +1687,11 @@ function reviewSupportTicket(id,categories){
 }
 function reportKind(kind){return {project:'Projet',conversation:'Conversation',message:'Message'}[kind]||kind}
 async function renderSupport(n){
+  const epoch=renderEpoch,owner=appState.user,valid=()=>epoch===renderEpoch&&owner===appState.user;
   n.append(heading('Vos demandes et réponses.','Retrouvez ici le suivi de vos demandes et signalements.'));
   await renderOwnSupport(n);
+  if(!valid())return;
   n.append(el('p',{class:'hint',text:'Pour signaler un problème, utilisez le bouton du projet, du message ou de la conversation concernés. Cette préproduction ne propose pas de support par email ni de délai de réponse garanti.'}));
-  const epoch=renderEpoch,owner=appState.user,valid=()=>epoch===renderEpoch&&owner===appState.user;
   const box=panel('Mes signalements','Suivez les incidents signalés depuis un projet, un message ou une conversation. Les chiffres concernent uniquement les dossiers chargés dans cette page.');
   const filter=field('Afficher les signalements','report_filter','select',{required:false,options:{all:'Tous les signalements',open:'À examiner',resolved:'Réponses disponibles'}});
   const count=el('p',{class:'small muted',role:'status','aria-live':'polite'});
@@ -2091,6 +2131,7 @@ $('#release-notes').addEventListener('click',()=>{
  const details=el('div',{class:'release-notes-dialog'},
   el('p',{text:'Mise à jour du 2 décembre 2026.'}),
   el('ul',{},
+   el('li',{text:'Assistance : recherchez vos demandes par numéro et par état, y compris les dossiers plus anciens.'}),
    el('li',{text:'Notifications : lisez directement la réponse à votre demande d’assistance ou à votre signalement et retrouvez le texte envoyé.'}),
    el('li',{text:'Accueil professionnel : retrouvez les sélections dont la messagerie est indisponible et ouvrez la candidature concernée.'}),
    el('li',{text:'Mes candidatures : filtrez les sélections par accès à la messagerie et retrouvez vos filtres après un échange ou un retrait.'}),

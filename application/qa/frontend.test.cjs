@@ -2308,7 +2308,7 @@ test('beta feedback preserves form contents after a server error',async()=>{
 test('UX release: clearly labelled 2026-12-02 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
  assert.match(html,/Suivi des chantiers sélectionnés · 2 décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-reponses-20261202'));
+ assert.ok(html.includes('/assets/app.js?v=ucp-suivi-assistance-20261202'));
  assert.ok(html.includes('/assets/style.css?v=ucp-notifications-20261201'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
@@ -3093,5 +3093,30 @@ test('the notification opens its exact reply, allows a retry and keeps the origi
   assert.equal(content.querySelector('details').textContent.includes('<img src=x>'),true);
   assert.equal(x.calls.filter(c=>c.method==='POST').length,0);
   assert.equal(w.location.hash,'#notifications');
+ }finally{x.close()}
+});
+
+test('ticket search preserves the loaded page on a failed older page and ignores an obsolete response',async()=>{
+ const ticket=id=>({id,subject:'Dossier '+id,category:'other',created_at:'2026-12-02',status:'open',body:'Ma question'});
+ const page=(ids,cursor)=>({items:ids.map(ticket),next_before_id:cursor,categories:{other:'Autre'}});
+ let attempts=0,finish;
+ const x=await boot({'/api/v4/support':page([91],null),'/api/v4/support?status=open':page([70],70),
+  '/api/v4/support?status=open&before_id=70':()=>++attempts===1?{status:503,data:{detail:'Hors ligne'}}:page([32],null),
+  '/api/v4/support?status=open&ticket_id=32':()=>new Promise(resolve=>{finish=resolve})
+ },null,'http://localhost:8765/particulier#support');
+ try{
+  const w=x.w,d=w.document,search=d.querySelector('[name=ticket_id]').form;
+  d.querySelector('[name=ticket_status]').value='open';
+  const send=()=>search.dispatchEvent(new w.Event('submit',{cancelable:true,bubbles:true}));
+  send();await tick();
+  savedButton(w,'Voir les demandes plus anciennes','#view').click();await tick();
+  assert.match(d.querySelector('.support-ticket-list').textContent,/Dossier 70/);
+  savedButton(w,'Réessayer les demandes','#view').click();await tick();
+  assert.deepEqual([...d.querySelectorAll('.support-ticket-list article h4')].map(n=>n.textContent),['#70 · Dossier 70','#32 · Dossier 32']);
+  input(w,'[name=ticket_id]','32');send();await tick();
+  savedButton(w,'Afficher toutes mes demandes','#view').click();await tick();
+  finish(page([32],null));await tick();
+  assert.match(d.querySelector('.support-ticket-list').textContent,/Dossier 91/);
+  assert.doesNotMatch(d.querySelector('.support-ticket-list').textContent,/Dossier 32/);
  }finally{x.close()}
 });

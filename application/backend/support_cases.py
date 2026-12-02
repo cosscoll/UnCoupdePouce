@@ -51,11 +51,23 @@ def install(m):
             return {'id':cur.lastrowid,'status':'open'}
 
     @app.get('/api/v4/support')
-    def own(before_id:int|None=Query(default=None,gt=0,le=9223372036854775807),user=Depends(m.get_user)):
+    def own(before_id:int|None=Query(default=None,gt=0,le=9223372036854775807),
+            ticket_id:int|None=Query(default=None,gt=0,le=9223372036854775807),
+            status:Literal['open','resolved']|None=None,user=Depends(m.get_user)):
+        where=['owner_id=?']
+        params=[user['id']]
+        if ticket_id is not None:
+            where.append('id=?')
+            params.append(ticket_id)
+        if status is not None:
+            where.append('status=?')
+            params.append(status)
         with m.authenticated_db(user,write=False) as c:
-            return page(c.execute('''SELECT id,subject,category,body,status,response,created_at,resolved_at
-                FROM support_tickets WHERE owner_id=? AND id<COALESCE(?,9223372036854775807)
-                ORDER BY id DESC LIMIT 51''',(user['id'],before_id)).fetchall())
+            if before_id is not None:
+                where.append('id<?')
+                params.append(before_id)
+            return page(c.execute('SELECT id,subject,category,body,status,response,created_at,resolved_at '
+                                  'FROM support_tickets WHERE '+' AND '.join(where)+' ORDER BY id DESC LIMIT 51',params).fetchall())
 
     @app.get('/api/v4/admin/support')
     def queue(status:Literal['open','resolved']='open',before_id:int|None=Query(default=None,gt=0,le=9223372036854775807),user=Depends(m.require('admin'))):

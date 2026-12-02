@@ -100,3 +100,28 @@ def test_concurrent_duplicate_support_creates_only_one_case(setup):
     with v['mod'].connect() as db:
         assert db.execute('SELECT COUNT(*) FROM support_tickets').fetchone()[0]==1
         assert db.execute("SELECT COUNT(*) FROM audit WHERE action='support_created'").fetchone()[0]==1
+
+
+def test_ticket_filters_find_old_cases_and_keep_pagination_private(setup):
+    v=setup
+    with v['mod'].connect() as db:
+        def add(owner,state):
+            return db.execute('INSERT INTO support_tickets(owner_id,subject,category,body,status,created_at) VALUES(?,?,?,?,?,?)',
+                              (owner,'Objet','other','Demande de recette',state,v['mod'].now())).lastrowid
+        old=add(v['rid'],'resolved')
+        for _ in range(54):
+            add(v['rid'],'open')
+        private=add(v['oid'],'open')
+    owner=v['requester']
+    def fetch(**params):
+        return owner.get('/api/v4/support',params=params).json()
+    assert old not in [r['id'] for r in fetch()['items']]
+    assert [r['id'] for r in fetch(status='resolved',ticket_id=old)['items']]==[old]
+    assert fetch(status='open',ticket_id=old)['items']==[]
+    assert fetch(ticket_id=private)['items']==[]
+    first=fetch(status='open')
+    second=fetch(status='open',before_id=first['next_before_id'])
+    combined=first['items']+second['items']
+    assert len({r['id'] for r in combined})==54 and all(r['status']=='open' for r in combined)
+    for params in [{'ticket_id':0},{'ticket_id':2**64},{'status':'unknown'}]:
+        assert owner.get('/api/v4/support',params=params).status_code==422
