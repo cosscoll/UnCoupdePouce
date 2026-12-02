@@ -113,3 +113,32 @@ def test_topics_cover_all_events_and_preserve_unseen_and_other_accounts(setup):
     assert read['unread']==1 and read['topic_unread']==0
     assert owner.get(route+'?topic=support').json()['topic_unread']==1
     assert v['other'].get(route+'?topic=messages').json()['topic_unread']==1
+
+
+def test_reply_requires_matching_recipient_case_owner_event_and_resolved_case(setup):
+    v=setup
+    client=v['requester']
+    with v['mod'].connect() as db:
+        stamp=v['mod'].now()
+        ticket=db.execute("""INSERT INTO support_tickets(owner_id,subject,category,body,status,response,created_at)
+                             VALUES(?,?,?,?,?,?,?)""",(v['rid'],'Mon chantier','project','Question privée','resolved','Réponse ticket',stamp)).lastrowid
+        db.execute("""INSERT INTO reports(id,reporter_id,kind,target_id,reason,status,resolution,created_at)
+                      VALUES(?,?,?,?,?,?,?,?)""",(ticket,v['rid'],'message',19,'Signalement privé','resolved','Réponse signalement',stamp))
+        def notice(owner,event):
+            return db.execute('INSERT INTO notifications(recipient_id,event_type,entity_id,created_at) VALUES(?,?,?,?)',
+                              (owner,event,ticket,stamp)).lastrowid
+        support=notice(v['rid'],'support_resolved')
+        report=notice(v['rid'],'report_resolved')
+        other=notice(v['oid'],'support_resolved')
+        wrong=notice(v['rid'],'new_message')
+        for _ in range(55):notice(v['rid'],'new_message')
+    def url(key):return f'/api/notifications/{key}/reply'
+    assert support not in [n['id'] for n in client.get('/api/notifications').json()['items']]
+    assert client.get(url(support)).json()=={'id':ticket,'subject':'Mon chantier','request':'Question privée','reply':'Réponse ticket'}
+    assert client.get(url(report)).json()=={'id':ticket,'kind':'message','target_id':19,'request':'Signalement privé','reply':'Réponse signalement'}
+    for actor,key in [(client,wrong),(client,other),(v['other'],other),(v['other'],support),(v['admin'],report)]:
+        assert actor.get(url(key)).status_code==404
+    assert TestClient(v['mod'].app).get(url(support)).status_code==401
+    with v['mod'].connect() as db:
+        db.execute("UPDATE support_tickets SET status='open' WHERE id=?",(ticket,))
+    assert client.get(url(support)).status_code==404

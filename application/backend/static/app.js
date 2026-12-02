@@ -1740,6 +1740,30 @@ function notificationDestination(eventType,role){
  if(['account_suspended','account_restored'].includes(eventType))return {view:'personal-data',label:'Voir mon compte'};
  return null;
 }
+function openNotificationReply(note){
+ const epoch=renderEpoch,owner=appState.user;
+ const content=el('div'),dialog=$('#dialog');
+ const support=note.event_type==='support_resolved';
+ showDialog(support?'Réponse à votre demande':'Réponse à votre signalement',content);
+ const current=()=>epoch===renderEpoch&&owner===appState.user&&content.isConnected&&dialog.open;
+ async function load(){
+  clear(content).append(el('p',{role:'status',text:'Chargement de la réponse…'}));
+  try{
+   const data=await api('/notifications/'+note.id+'/reply');
+   if(!current())return;
+   const title=support?'Demande #'+data.id+' · '+data.subject:'Signalement #'+data.id+' · '+reportKind(data.kind)+' #'+data.target_id;
+   clear(content).append(el('h4',{text:title}),el('h4',{text:'Réponse de l’équipe'}),
+    el('p',{class:'case-text',text:data.reply||'Dossier traité sans réponse écrite.'}),
+    el('details',{},el('summary',{text:support?'Relire ma demande':'Relire mon signalement'}),el('p',{class:'case-text',text:data.request})));
+  }catch(error){
+   if(!current()||error.stale)return;
+   clear(content).append(el('p',{role:'alert',text:error.message}));
+   if(![401,403,404].includes(error.status))content.append(button('Réessayer',load));
+  }
+  if(current())content.append(button('Voir mon assistance',()=>{dialog.close();go('support')},'link'));
+ }
+ load();
+}
 function notificationShortcut(note){
  const actor=appState.user,epoch=renderEpoch;
  const destination=notificationDestination(note.event_type,actor.role);
@@ -1748,10 +1772,12 @@ function notificationShortcut(note){
  const conversationId=note.event_type==='new_message'?positiveId(note.entity_id):null;
  const projectId=destination.view==='projects'?positiveId(note.target_project_id):null;
  const applicationId=destination.view==='applications'?positiveId(note.target_application_id):null;
- const label=projectId?'Voir la candidature du projet':applicationId?'Voir cette candidature':conversationId?'Ouvrir la conversation':destination.label;
+ const reply=destination.view==='support'&&positiveId(note.id);
+ const label=reply?'Lire la réponse':projectId?'Voir la candidature du projet':applicationId?'Voir cette candidature':conversationId?'Ouvrir la conversation':destination.label;
  return button(label,()=>{
   if(renderEpoch!==epoch||appState.user!==actor)return;
-  if(projectId)projectDetail({id:projectId},{candidateId:note.entity_id});
+  if(reply)openNotificationReply(note);
+  else if(projectId)projectDetail({id:projectId},{candidateId:note.entity_id});
   else go(destination.view,{conversationId,applicationId,fromNotice:true});
  },'outline');
 }
@@ -2065,6 +2091,7 @@ $('#release-notes').addEventListener('click',()=>{
  const details=el('div',{class:'release-notes-dialog'},
   el('p',{text:'Mise à jour du 2 décembre 2026.'}),
   el('ul',{},
+   el('li',{text:'Notifications : lisez directement la réponse à votre demande d’assistance ou à votre signalement et retrouvez le texte envoyé.'}),
    el('li',{text:'Accueil professionnel : retrouvez les sélections dont la messagerie est indisponible et ouvrez la candidature concernée.'}),
    el('li',{text:'Mes candidatures : filtrez les sélections par accès à la messagerie et retrouvez vos filtres après un échange ou un retrait.'}),
    el('li',{text:'Mes projets : ouvrez directement les candidatures en attente et poursuivez leur examen sur le même chantier après un refus.'}),

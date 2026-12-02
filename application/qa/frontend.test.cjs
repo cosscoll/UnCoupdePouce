@@ -2308,7 +2308,7 @@ test('beta feedback preserves form contents after a server error',async()=>{
 test('UX release: clearly labelled 2026-12-02 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
  assert.match(html,/Suivi des chantiers sélectionnés · 2 décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-accueil-artisan-20261202'));
+ assert.ok(html.includes('/assets/app.js?v=ucp-reponses-20261202'));
  assert.ok(html.includes('/assets/style.css?v=ucp-notifications-20261201'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
@@ -3069,5 +3069,29 @@ test('professional home opens the only available conversation directly when ther
   const w=x.w,d=w.document;assert.match(d.querySelector('.home-priority').textContent,/Plafond · Camille/);
   savedButton(w,'Ouvrir la conversation','.home-priority').click();await tick();
   assert.equal(d.activeElement,d.querySelector('.chat h3'));assert.match(d.activeElement.textContent,/Camille/);
+ }finally{x.close()}
+});
+
+test('the notification opens its exact reply, allows a retry and keeps the original list',async()=>{
+ const ticket={id:71,event_type:'support_resolved',entity_id:21,message:'Assistance',created_at:'2026-12-02'};
+ const report={...ticket,id:72,event_type:'report_resolved',message:'Signalement'};
+ let attempts=0,finish;
+ const x=await boot({'/api/notifications':{unread:2,items:[ticket,report]},
+  '/api/notifications/71/reply':()=>new Promise(resolve=>{finish=resolve}),
+  '/api/notifications/72/reply':()=>++attempts===1?{status:503,data:{detail:'Réponse indisponible'}}:
+   {id:21,kind:'message',target_id:17,reply:'Réponse au signalement',request:'<img src=x>'}
+ },null,'http://localhost:8765/particulier#notifications');
+ try{
+  const w=x.w,d=w.document;
+  const buttons=[...d.querySelectorAll('#view button')].filter(b=>b.textContent==='Lire la réponse');
+  buttons[0].click();await tick();d.querySelector('#dialog').close();
+  buttons[1].click();await tick();savedButton(w,'Réessayer','#dialog').click();await tick();
+  finish({id:21,subject:'Ancienne demande privée',reply:'Ancienne réponse'});await tick();
+  const content=d.querySelector('#dialog-content');
+  assert.match(content.textContent,/Signalement #21 · Message #17.*Réponse au signalement/);
+  assert.doesNotMatch(content.textContent,/Ancienne demande/);assert.equal(content.querySelector('img'),null);
+  assert.equal(content.querySelector('details').textContent.includes('<img src=x>'),true);
+  assert.equal(x.calls.filter(c=>c.method==='POST').length,0);
+  assert.equal(w.location.hash,'#notifications');
  }finally{x.close()}
 });

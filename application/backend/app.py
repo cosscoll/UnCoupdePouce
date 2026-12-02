@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, Annotated
 
+from fastapi import Path as PathParam
 from fastapi import FastAPI, Request, Response, HTTPException, Depends, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -379,6 +380,22 @@ def list_notifications(user=Depends(get_user),before_id:Annotated[int|None,Query
     return {**counts,'items':[dict(r)|{'message':NOTIFICATION_TYPES[r['event_type']]} for r in page],
             'next_before_id':page[-1]['id'] if len(records)>50 else None,
             'channel':'LAB_LOCAL_ONLY'}  # Historical API label; delivery is internal only, also on staging.
+
+@app.get('/api/notifications/{notification_id}/reply')
+def notification_reply(notification_id:Annotated[int,PathParam(gt=0,le=9223372036854775807)],user=Depends(get_user)):
+    with authenticated_db(user,write=False) as c:
+        note=c.execute('SELECT event_type,entity_id FROM notifications WHERE id=? AND recipient_id=?',
+                       (notification_id,user['id'])).fetchone()
+        params=(note['entity_id'],user['id']) if note else None
+        row=None
+        if note and note['event_type']=='support_resolved':
+            row=c.execute('''SELECT id,subject,body AS request,response AS reply FROM support_tickets
+                             WHERE id=? AND owner_id=? AND status='resolved' ''',params).fetchone()
+        elif note and note['event_type']=='report_resolved':
+            row=c.execute('''SELECT id,kind,target_id,reason AS request,resolution AS reply FROM reports
+                             WHERE id=? AND reporter_id=? AND status='resolved' ''',params).fetchone()
+        if row is None:error(404,'Cette réponse est indisponible.')
+        return dict(row)
 
 @app.post('/api/notifications/{notification_id}/read')
 def mark_notification_read(notification_id:int,user=Depends(get_user),topic:NoticeTopic|None=None):

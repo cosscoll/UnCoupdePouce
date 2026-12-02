@@ -79,8 +79,21 @@ def test_browser_notification_to_chantier_on_phone_and_desktop(setup):
                         'width':width,'height':844,'deviceScaleFactor':1,'mobile':width<600}})
                     post('/url',{'url':base+'/api/health'})
                     post('/cookie',{'cookie':{'name':'ucp_lab_sid','value':v[role].cookies['ucp_lab_sid'],'path':'/','httpOnly':True}})
+                    token=v['pcsrf'] if role=='pro' else v['rcsrf']
+                    ticket=v['call'](v[role],token,'post','/api/v4/support',json={'category':'messaging',
+                        'subject':'Suivi du chantier','body':'Comment retrouver la réponse ?'}).json()['id']
+                    admin_path=f'/api/v4/admin/support/{ticket}'
+                    for action,reason in [('review','Consultation interne du dossier'),('resolve','Votre réponse de test est disponible.')]:
+                        assert v['call'](v['admin'],v['admcsrf'],'post',admin_path+'/'+action,json={'reason':reason}).status_code==200
                     post('/url',{'url':base+'/'+path+'#notifications'})
                     wait_for(lambda:script("return !!document.querySelector('#view article')"))
+                    script("const s=document.querySelector('[name=notification_topic]');s.value='support';s.dispatchEvent(new Event('change'))")
+                    wait_for(lambda:script("return document.querySelectorAll('#view article').length===1 && document.querySelector('#view article').textContent.includes('Lire la réponse')"))
+                    click('Lire la réponse')
+                    wait_for(lambda:script("return document.querySelector('#dialog[open]')?.textContent.includes('Votre réponse de test est disponible.')"))
+                    assert script("return document.querySelector('#dialog details').textContent.includes('Comment retrouver la réponse ?')")
+                    click('Fermer','dialog')
+                    assert script("return document.querySelector('[name=notification_topic]').value")=='support'
                     script("const s=document.querySelector('[name=notification_topic]');s.value='messages';s.dispatchEvent(new Event('change'))")
                     wait_for(lambda:script("return document.querySelector('#view .status-note')?.textContent.includes('1 pour ce sujet')"))
                     assert script('return document.documentElement.scrollWidth <= innerWidth')
