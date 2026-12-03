@@ -92,6 +92,18 @@ def test_unique_application_and_owner_accept(setup):
     assert v['call'](v['requester'],v['rcsrf'],'post',f'/api/applications/{app_id}/accept').status_code==200
     assert v['call'](v['requester'],v['rcsrf'],'post',f'/api/applications/{app_id}/accept').status_code==409
 
+def test_professional_can_check_only_own_application_after_uncertain_submission(setup):
+    v=setup
+    pid=project(v)
+    approve(v)
+    path=f'/api/projects/{pid}/my-application'
+    assert v['pro'].get(path).json()=={'application':None}
+    aid=v['call'](v['pro'],v['pcsrf'],'post',f'/api/projects/{pid}/apply').json()['id']
+    assert v['pro'].get(path).json()=={'application':{'id':aid,'status':'pending'}}
+    assert v['intruder'].get(path).json()=={'application':None}
+    assert v['requester'].get(path).status_code==403
+    assert v['pro'].get('/api/projects/99999999999999999999/my-application').status_code==422
+
 def test_chat_requires_accept_and_subscription(setup):
     v=setup;pid=project(v);approve(v)
     aid=v['call'](v['pro'],v['pcsrf'],'post',f'/api/projects/{pid}/apply').json()['id']

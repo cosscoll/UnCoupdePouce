@@ -2312,7 +2312,7 @@ test('beta feedback preserves form contents after a server error',async()=>{
 test('UX release: clearly labelled 2026-12-02 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
  assert.match(html,/Suivi des chantiers sélectionnés · 2 décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-retour-chantier-20261203'));
+ assert.ok(html.includes('/assets/app.js?v=ucp-verifier-candidature-20261203'));
  assert.ok(html.includes('/assets/style.css?v=ucp-notifications-20261201'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
@@ -3169,4 +3169,27 @@ test('returning from a chantier restores filtered results and handles a chantier
    else{assert.equal(d.activeElement,d.querySelector('#view .count'));assert.match(d.activeElement.textContent,/ne figure plus/)}
   }
  }finally{x.close()}
+});
+
+test('an interrupted candidacy can be verified without sending another application',async()=>{
+ for(const registered of [true,false]){
+  const item={id:72,title:'Mission fictive',status:'pending',project_status:'open',trade:'plomberie',town:'Toulouse'};
+  let checks=0;
+  const x=await boot({'/api/session':savedProSession,'/api/v4/projects/28':{...favoriteProject,photos:[],application_profiles:[{profile:'individual',trades:['plomberie']}]},
+   'POST /api/projects/28/apply':()=>{throw Error('connection lost')},
+   '/api/projects/28/my-application':()=>++checks===1?{status:503,data:{detail:'Réessayez'}}:{application:registered?{id:72,status:'pending'}:null},
+   '/api/my-applications':{items:[item]}});
+  try{
+   const w=x.w,d=w.document;
+   await w.projectDetail(favoriteProject);
+   const send=savedButton(w,'Proposer ma candidature','#view');
+   send.click();await tick();assert.equal(send.disabled,true);
+   const verify=savedButton(w,'Vérifier ma candidature','#view');
+   verify.click();await tick();assert.equal(send.disabled,true);
+   verify.click();await tick();
+   assert.equal(x.calls.filter(c=>c.method==='POST').length,1);
+   if(registered)assert.equal(d.activeElement.id,'application-72');
+   else{assert.equal(send.disabled,false);assert.equal(d.activeElement,send);assert.match(d.querySelector('#view').textContent,/Aucune candidature de votre compte/)}
+  }finally{x.close()}
+ }
 });

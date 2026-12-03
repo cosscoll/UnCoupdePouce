@@ -1180,6 +1180,13 @@ def reject_application(application_id:int,user=Depends(require('requester'))):
         c.execute('COMMIT')
     return {'ok':True,'status':'rejected'}
 
+@app.get('/api/projects/{project_id}/my-application')
+def own_application_for_project(project_id:Annotated[int,PathParam(ge=1,le=9223372036854775807)],user=Depends(require('professional'))):
+    with authenticated_db(user,write=False) as c:
+        row=c.execute('SELECT id,status FROM applications WHERE professional_id=? AND project_id=?',
+                      (user['id'],project_id)).fetchone()
+        return {'application':dict(row) if row else None}
+
 @app.get('/api/my-applications')
 def my_applications(user=Depends(require('professional'))):
     with authenticated_db(user,write=False) as c:

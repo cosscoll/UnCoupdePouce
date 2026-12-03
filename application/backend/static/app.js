@@ -882,26 +882,53 @@ async function renderProjectFeedback(holder,project,section=el('section',{class:
 }
 
 function projectApplication(project){
- const profiles=project.application_profiles;
+ const profiles=project.application_profiles,epoch=renderEpoch,actor=appState.user;
+ const current=()=>epoch===renderEpoch&&actor===appState.user;
+ const note=el('p',{class:'status-note',role:'status',hidden:true});
+ const verify=button('Vérifier ma candidature',async()=>{
+  if(acting||!current())return;
+  const data=await action(()=>api('/projects/'+project.id+'/my-application'));
+  if(!current()||!data)return;
+  if(data.application){await go('applications',{applicationId:data.application.id});return}
+  note.textContent='Aucune candidature de votre compte n’est enregistrée pour ce chantier. Vous pouvez choisir de postuler à nouveau.';
+  verify.hidden=true;setLocked(false);
+  submitControl.focus();
+ });
+ verify.hidden=true;
+ let submitControl,select;
+ function setLocked(locked){submitControl.disabled=locked;if(select)select.disabled=locked}
  async function apply(profile){
-  const epoch=renderEpoch;
+  if(acting||!current()||submitControl.disabled)return;
+  setLocked(true);note.hidden=true;
   const suffix=profile.profile==='linked'?'/apply-linked/'+profile.linked_profile_id:'/apply';
-  const result=await action(()=>api('/projects/'+project.id+suffix,{method:'POST'}),'Votre candidature est enregistrée.');
-  if(result){
+  const result=await action(async()=>{
+   try{return await api('/projects/'+project.id+suffix,{method:'POST'})}
+   catch(error){
+    if(current()&&!error.stale){
+     const uncertain=error.status===0||error.status===408||error.status===409||error.status>=500;
+     note.textContent=uncertain?'Vérifiez si votre candidature est enregistrée avant de la renvoyer.':error.message;
+     note.hidden=false;verify.hidden=!uncertain;setLocked(uncertain);
+    }
+    throw error;
+   }
+  },'Votre candidature est enregistrée.');
+  if(result&&current()){
    UCPAnalytics.track('application_submitted');
-   if(epoch===renderEpoch)await go('applications',{applicationId:result.id});
+   await go('applications',{applicationId:result.id});
   }
  }
  const submitLabel='Proposer ma candidature';
  if(profiles.length===1){
-  return el('div',{},matchExplanation({match:{...profiles[0],town:project.town}}),button(submitLabel,()=>apply(profiles[0]),'primary'));
+  submitControl=button(submitLabel,()=>apply(profiles[0]),'primary');
+  return el('div',{},matchExplanation({match:{...profiles[0],town:project.town}}),submitControl,note,verify);
  }
  const box=panel('Choisissez le profil qui candidate','Un seul profil de votre compte peut candidater à ce chantier. Les métiers couverts sont indiqués pour chaque profil.');
- const select=el('select',{name:'application-profile',required:true},
+ select=el('select',{name:'application-profile',required:true},
   el('option',{value:'',text:'Sélectionnez un profil'}),
   profiles.map((profile,index)=>el('option',{value:String(index),text:
    (profile.profile==='linked'?profile.alias:'Votre profil individuel')+' · '+profile.trades.map(trade=>trades[trade]||trade).join(', ')})));
- const form=el('form',{},el('label',{},'Profil de candidature',select),el('button',{type:'submit',class:'primary',text:submitLabel}));
+ submitControl=el('button',{type:'submit',class:'primary',text:submitLabel});
+ const form=el('form',{},el('label',{},'Profil de candidature',select),submitControl,note,verify);
  form.addEventListener('submit',event=>{
   event.preventDefault();
   if(select.value!=='')apply(profiles[Number(select.value)]);
