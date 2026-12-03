@@ -80,7 +80,16 @@ async function go(v,options={}){
  if(token===renderEpoch){
   const chatHeading=conversationId&&$('#view .chat h3');
   const application=applicationId&&document.getElementById('application-'+applicationId);
-  if(application)application.focus();else if(chatHeading)chatHeading.focus();else focusPageHeading();
+  const returning=options.returnProjectId&&['projects','favorites'].includes(v);
+  const row=returning&&document.getElementById('listed-project-'+options.returnProjectId);
+  if(row&&row.querySelector('.project-open')){
+   row.querySelector('h3').after(el('span',{class:'chip violet',text:'Dernier chantier consulté'}));
+   row.querySelector('.project-open').focus();
+  }else if(returning&&$('#view .project-list')){
+   const count=$('#view .count');
+   count.textContent+=' · Le chantier consulté ne figure plus parmi ces résultats.';
+   count.focus();
+  }else if(application)application.focus();else if(chatHeading)chatHeading.focus();else focusPageHeading();
  }
  return true;
 }
@@ -638,8 +647,8 @@ async function renderProjects(n){
     for(const p of rows){
       const info=el('div',{},el('div',{class:'line'},projectBadge(p),intakeBadge(p),p.hidden?el('span',{class:'chip red',text:'En modération'}):null),
         el('h3',{text:p.title}),req&&p.pending_review_count>0?el('span',{class:'chip violet',text:p.pending_review_count===1?'1 candidature à examiner':p.pending_review_count+' candidatures à examiner'}):null,el('p',{text:p.town+' · '+tradeNames(p)}),el('p',{class:'small muted',text:'Début souhaité : '+(timingNames[p.timing]||'Date flexible')}),el('p',{class:'small muted',text:'Budget indicatif : '+budgetText(p)}),!req?matchExplanation(p):null);
-      list.append(el('article',{class:'project-row'},el('div',{class:'project-icon'},icon('projects')),info,
-        el('div',{class:'row-actions'},req&&p.feedback_state?button(p.feedback_state==='saved'?'Relire mon retour privé':'Donner mon retour privé',()=>projectDetail(p,{focusFeedback:true})):null,button(req?(p.pending_review_count>0?'Examiner les candidatures':'Voir les candidatures →'):'Voir le projet →',()=>projectDetail(p,{reviewPending:req&&p.pending_review_count>0})),!req?applicationTrackingLink(p):null,!req?favoriteButton(p,()=>epoch===renderEpoch&&appState.user?.id===owner):null)));
+      list.append(el('article',{class:'project-row',id:'listed-project-'+p.id},el('div',{class:'project-icon'},icon('projects')),info,
+        el('div',{class:'row-actions'},req&&p.feedback_state?button(p.feedback_state==='saved'?'Relire mon retour privé':'Donner mon retour privé',()=>projectDetail(p,{focusFeedback:true})):null,button(req?(p.pending_review_count>0?'Examiner les candidatures':'Voir les candidatures →'):'Voir le projet →',()=>projectDetail(p,{reviewPending:req&&p.pending_review_count>0}),'outline project-open'),!req?applicationTrackingLink(p):null,!req?favoriteButton(p,()=>epoch===renderEpoch&&appState.user?.id===owner):null)));
     }
     if(!rows.length)list.append(empty(req?'Aucun projet ne correspond.':'Aucune mission ne correspond.',
       req?'Essayez d’autres mots-clés ou affichez tous vos projets.':'Élargissez les critères pour trouver davantage de missions disponibles.',
@@ -676,15 +685,15 @@ async function renderFavorites(n){
  const epoch=renderEpoch,owner=appState.user.id,valid=()=>epoch===renderEpoch&&appState.user?.id===owner;
  n.append(heading('Mes favoris','Vos favoris sont privés. Les droits d’accès sont vérifiés à chaque consultation.'));
  const data=await api('/project-favorites');if(!valid())return;
- const status=el('p',{role:'status',class:'count'}),list=el('div',{class:'project-list'});n.append(status,list);
+ const status=el('p',{role:'status',class:'count',tabindex:'-1'}),list=el('div',{class:'project-list'});n.append(status,list);
  let remaining=data.items.length;
  function count(){status.textContent=remaining+' / '+data.limit+' favoris enregistrés';if(!remaining){clear(list);list.append(empty('Aucun favori enregistré.','Ajoutez des missions depuis Trouver des projets.','Trouver des projets',()=>go('projects')))}}
  for(const item of data.items){
   const p=item.available?item.project:{id:item.project_id,is_favorite:true};
-  const row=el('article',{class:'project-row'}),content=el('div');
+  const row=el('article',{class:'project-row',id:'listed-project-'+p.id}),content=el('div');
   if(item.available)content.append(el('h3',{text:p.title}),el('p',{text:p.town+' · '+tradeNames(p)}),el('p',{class:'small muted',text:'Budget indicatif : '+budgetText(p)}),matchExplanation(p));
   else content.append(el('h3',{text:'Projet indisponible'}),el('p',{class:'hint',text:'Ce projet ne peut plus être consulté avec vos profils actuels. Son contenu n’est pas conservé dans le favori.'}));
-  row.append(el('div',{class:'project-icon'},icon('projects')),content,el('div',{class:'row-actions'},item.available?button('Voir le projet →',()=>projectDetail(p)):null,item.available?applicationTrackingLink(p):null,favoriteButton(p,valid,()=>{row.remove();remaining--;count();const next=list.querySelector('button');if(next)next.focus();else focusPageHeading()})));list.append(row);
+  row.append(el('div',{class:'project-icon'},icon('projects')),content,el('div',{class:'row-actions'},item.available?button('Voir le projet →',()=>projectDetail(p),'outline project-open'):null,item.available?applicationTrackingLink(p):null,favoriteButton(p,valid,()=>{row.remove();remaining--;count();const next=list.querySelector('button');if(next)next.focus();else focusPageHeading()})));list.append(row);
  }
  count();
 }
@@ -752,7 +761,7 @@ function projectBrief(d){
  }
  return brief;
 }
-async function projectDetail(p,{candidateId,focusFeedback=false,reviewPending=false,applicationFilters}={}){if(acting)return;const epoch=++renderEpoch,actor=appState.user,sourceView=appState.view;const opened=await action(async()=>{const d=await api('/v4/projects/'+p.id);if(epoch!==renderEpoch||actor!==appState.user)return false;const n=el('div'),req=actor.role==='requester';n.append(button(sourceView==='applications'?'← Mes candidatures':sourceView==='notifications'?'← Mes notifications':sourceView==='requester-home'?'← Mon accueil':sourceView==='professional-home'?'← Vue d’ensemble':sourceView==='favorites'?'← Mes favoris':actor.role==='professional'?'← Trouver des projets':'← Mes projets',()=>go(sourceView,{applicationId:d.own_application?.id,applicationFilters}),'link'),heading(d.title,d.town+' · '+tradeNames(d)),projectBadge(d),intakeBadge(d),projectBrief(d));
+async function projectDetail(p,{candidateId,focusFeedback=false,reviewPending=false,applicationFilters}={}){if(acting)return;const epoch=++renderEpoch,actor=appState.user,sourceView=appState.view;const opened=await action(async()=>{const d=await api('/v4/projects/'+p.id);if(epoch!==renderEpoch||actor!==appState.user)return false;const n=el('div'),req=actor.role==='requester';n.append(button(sourceView==='applications'?'← Mes candidatures':sourceView==='notifications'?'← Mes notifications':sourceView==='requester-home'?'← Mon accueil':sourceView==='professional-home'?'← Vue d’ensemble':sourceView==='favorites'?'← Mes favoris':actor.role==='professional'?'← Trouver des projets':'← Mes projets',()=>go(sourceView,{returnProjectId:p.id,applicationId:d.own_application?.id,applicationFilters}),'link'),heading(d.title,d.town+' · '+tradeNames(d)),projectBadge(d),intakeBadge(d),projectBrief(d));
 if(req){
  const apps=(await api('/projects/'+p.id+'/applications')).items;
  const box=panel('Les professionnels intéressés','Comparez les profils déclarés avant de choisir. Une candidature ne constitue pas un devis. Dans cette préproduction, le chat nécessite une sélection et des droits de test actifs.');

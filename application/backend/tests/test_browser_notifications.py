@@ -202,6 +202,11 @@ def test_browser_notification_to_chantier_on_phone_and_desktop(setup):
                         click('Voir toutes les candidatures')
                         assert script("return document.querySelector('.candidate-card:not([hidden])').textContent.includes('Non retenue')")
                         assert v['requester'].get(f'/api/projects/{third}/applications').json()['items'][0]['status']=='rejected'
+                        click('← Mes projets')
+                        wait_for(lambda:script("return document.activeElement.matches('#view .count')"))
+                        assert script("return document.activeElement.textContent.includes('ne figure plus')")
+                        assert script("return document.querySelector('.project-search [name=status]').value")=='awaiting_review'
+
 
                 finally:
                     wd.delete(session)

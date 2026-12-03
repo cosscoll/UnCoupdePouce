@@ -1657,7 +1657,9 @@ test('favorites list never displays or opens unavailable project content and rem
 test('favorites available project uses the current authorized detail and returns to favorites',async()=>{
  const x=await boot({'/api/session':savedProSession,'/api/project-favorites':{items:[{project_id:28,available:true,project:{...favoriteProject,is_favorite:true}}],limit:50},'/api/v4/projects/28':{...favoriteProject,photos:[]}});
  try{
-  await x.w.go('favorites');assert.equal(x.w.document.title,'Mes favoris · Un Coup de Pouce');savedButton(x.w,'Voir le projet →','#view').click();await tick();assert.ok(x.calls.some(c=>c.url==='/api/v4/projects/28'));assert.ok(savedButton(x.w,'← Mes favoris','#view'));
+  await x.w.go('favorites');assert.equal(x.w.document.title,'Mes favoris · Un Coup de Pouce');savedButton(x.w,'Voir le projet →','#view').click();await tick();assert.ok(x.calls.some(c=>c.url==='/api/v4/projects/28'));savedButton(x.w,'← Mes favoris','#view').click();await tick();
+  assert.equal(x.w.document.activeElement.closest('article').id,'listed-project-28');
+  assert.match(x.w.document.querySelector('.project-list').textContent,/Dernier chantier consulté/);
  }finally{x.close()}
 });
 
@@ -2310,7 +2312,7 @@ test('beta feedback preserves form contents after a server error',async()=>{
 test('UX release: clearly labelled 2026-12-02 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
  assert.match(html,/Suivi des chantiers sélectionnés · 2 décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-suivi-demande-20261203'));
+ assert.ok(html.includes('/assets/app.js?v=ucp-retour-chantier-20261203'));
  assert.ok(html.includes('/assets/style.css?v=ucp-notifications-20261201'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
@@ -3146,5 +3148,25 @@ test('moderation can locate a ticket across states without opening its private d
   assert.match(d.querySelector('.support-ticket-list').textContent,/Réponse disponible/);
   assert.equal(savedButton(w,'Examiner la demande','#view'),undefined);
   assert.equal(x.calls.filter(c=>c.url===url).length,2);
+ }finally{x.close()}
+});
+
+
+test('returning from a chantier restores filtered results and handles a chantier leaving the list',async()=>{
+ let visible=true;
+ const chantier={...favoriteProject,id:28},first={...favoriteProject,id:29};
+ const x=await boot({'/api/session':savedProSession,'/api/projects':{items:[first,chantier]},
+  '/api/projects?q=mission&sort=newest':()=>({items:visible?[first,chantier]:[first]}),
+  '/api/v4/projects/28':{...chantier,photos:[]}});
+ try{
+  const w=x.w,d=w.document;
+  input(w,'.project-search [name=q]','mission');submit(w,'.project-search');await tick();
+  for(const available of [true,false]){
+   d.querySelector('#listed-project-28 .project-open').click();await tick();
+   visible=available;savedButton(w,'← Trouver des projets','#view').click();await tick();
+   assert.equal(d.querySelector('.project-search [name=q]').value,'mission');
+   if(available)assert.equal(d.activeElement,d.querySelector('#listed-project-28 .project-open'));
+   else{assert.equal(d.activeElement,d.querySelector('#view .count'));assert.match(d.activeElement.textContent,/ne figure plus/)}
+  }
  }finally{x.close()}
 });
