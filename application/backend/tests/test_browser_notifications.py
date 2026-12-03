@@ -164,6 +164,21 @@ def test_browser_notification_to_chantier_on_phone_and_desktop(setup):
                         assert script("return document.querySelector('[name=application_status]').value")=='chat_blocked'
                         assert script("return document.activeElement.textContent.includes('Contacter l’assistance')")
                         assert v['call'](v['admin'],v['admcsrf'],'post',access+'/activate-test-subscription').status_code==200
+                        # Drop the confirmation only after the real server has accepted the application.
+                        recovery_job=project(v)
+                        post('/url',{'url':base+'/professionnel#projects'})
+                        wait_for(lambda:script(f"return !!document.querySelector('#listed-project-{recovery_job} .project-open')"))
+                        script(f"document.querySelector('#listed-project-{recovery_job} .project-open').click()")
+                        wait_for(lambda:script("return document.querySelector('#view').textContent.includes('Proposer ma candidature')"))
+                        script("const original=window.fetch;window.fetch=async(url,opts)=>{const res=await original(url,opts);if(opts?.method==='POST'&&url.endsWith('/apply')&&res.status===201){window.fetch=original;throw Error('Confirmation interrompue')}return res}")
+                        click('Proposer ma candidature')
+                        wait_for(lambda:script("return [...document.querySelectorAll('#view button')].some(b=>b.textContent==='Vérifier ma candidature'&&!b.hidden)"))
+                        click('Vérifier ma candidature')
+                        rows=v['requester'].get(f'/api/projects/{recovery_job}/applications').json()['items']
+                        assert len(rows)==1
+                        recovered=rows[0]['id']
+                        wait_for(lambda:script(f"return document.activeElement.id==='application-{recovered}'"))
+                        assert v['call'](v['pro'],v['pcsrf'],'post',f'/api/applications/{recovered}/withdraw').status_code==200
                     if role=='requester':
                         # Compare an individual application with a managed team on a fresh project.
                         second=project(v)

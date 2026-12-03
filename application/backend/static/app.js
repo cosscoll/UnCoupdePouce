@@ -889,6 +889,9 @@ function projectApplication(project){
   if(acting||!current())return;
   const data=await action(()=>api('/projects/'+project.id+'/my-application'));
   if(!current()||!data)return;
+  if(data.application!==null&&!Number.isSafeInteger(data.application?.id)){
+   note.textContent='La vérification est incomplète. Réessayez de vérifier votre candidature.';return;
+  }
   if(data.application){await go('applications',{applicationId:data.application.id});return}
   note.textContent='Aucune candidature de votre compte n’est enregistrée pour ce chantier. Vous pouvez choisir de postuler à nouveau.';
   verify.hidden=true;setLocked(false);
@@ -902,7 +905,11 @@ function projectApplication(project){
   setLocked(true);note.hidden=true;
   const suffix=profile.profile==='linked'?'/apply-linked/'+profile.linked_profile_id:'/apply';
   const result=await action(async()=>{
-   try{return await api('/projects/'+project.id+suffix,{method:'POST'})}
+   try{
+    const saved=await api('/projects/'+project.id+suffix,{method:'POST'});
+    if(!Number.isSafeInteger(saved?.id)||saved.id<=0)throw Object.assign(Error('Confirmation de candidature incomplète.'),{status:0});
+    return saved;
+   }
    catch(error){
     if(current()&&!error.stale){
      const uncertain=error.status===0||error.status===408||error.status===409||error.status>=500;
