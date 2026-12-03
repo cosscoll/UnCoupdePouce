@@ -76,7 +76,7 @@ async function go(v,options={}){
  const token=renderEpoch+1;
  const conversationId=v==='conversations'?options.conversationId:null;
  const applicationId=v==='applications'?options.applicationId:null;
- await render({conversationId,applicationId,returnApplicationId:options.returnApplicationId,memberId:options.memberId,applicationFilters:options.applicationFilters,fromNotice:options.fromNotice===true});
+ await render({conversationId,applicationId,supportTicketId:options.supportTicketId,returnApplicationId:options.returnApplicationId,memberId:options.memberId,applicationFilters:options.applicationFilters,fromNotice:options.fromNotice===true});
  if(token===renderEpoch){
   const chatHeading=conversationId&&$('#view .chat h3');
   const application=applicationId&&document.getElementById('application-'+applicationId);
@@ -1601,15 +1601,27 @@ async function openChat(n,a,drafts=new Map()){
 function report(kind,id){const f=el('form',{},field('Que se passe-t-il ?','reason','textarea',{minlength:10,maxlength:1000,placeholder:'Décrivez le problème pour aider la modération.'}),el('button',{type:'submit',class:'primary',text:'Envoyer mon signalement'}));f.addEventListener('submit',async e=>{e.preventDefault();const r=await action(()=>api('/v4/reports',{method:'POST',body:{kind,target_id:id,reason:formValue(f).reason}}),'Signalement enregistré. Suivez sa réponse dans Assistance.');if(r)$('#dialog').close()});showDialog('Signaler un problème',f)}
 
 
-function newSupportRequest(categories){
+function newSupportRequest(categories,onCreated){
   const epoch=renderEpoch;
   const form=el('form',{},el('p',{class:'hint',text:'Données fictives uniquement. Ne transmettez aucun mot de passe, code d’accès ou document personnel. Le support de préproduction ne promet aucun délai et n’envoie pas d’email.'}),
     field('Objet de votre demande','subject','text',{minlength:5,maxlength:120}),field('Thème','category','select',{options:{'':'Choisissez un thème',...categories}}),
     field('Expliquez votre demande','body','textarea',{minlength:10,maxlength:2000}),el('button',{type:'submit',class:'primary',text:'Envoyer ma demande'}));
-  form.addEventListener('submit',async e=>{e.preventDefault();const result=await action(()=>api('/v4/support',{method:'POST',body:formValue(form)}),'Demande enregistrée. Retrouvez son suivi dans Assistance.');if(result&&epoch===renderEpoch&&form.isConnected&&$('#dialog').open){$('#dialog').close();await render()}});
+  const errorNote=el('p',{role:'alert',hidden:true});form.append(errorNote);
+  form.addEventListener('submit',async e=>{
+    e.preventDefault();if(acting)return;
+    errorNote.hidden=true;
+    const result=await action(async()=>{
+      try{return await api('/v4/support',{method:'POST',body:formValue(form)})}
+      catch(error){if(!error.stale){errorNote.textContent=error.message;errorNote.hidden=false}throw error}
+    });
+    if(!result||epoch!==renderEpoch||!form.isConnected||!$('#dialog').open)return;
+    $('#dialog').close();
+    msg('Demande #'+result.id+' enregistrée.','success');
+    await onCreated(result.id);
+  });
   showDialog('Contacter le support',form);
 }
-async function renderTicketList(n,administrative=false){
+async function renderTicketList(n,administrative=false,ticketId=null){
   const epoch=renderEpoch,owner=appState.user,valid=()=>epoch===renderEpoch&&owner===appState.user;
   const initialState=administrative?'open':'all';
   const base=administrative?'/v4/admin/support':'/v4/support';
@@ -1624,8 +1636,12 @@ async function renderTicketList(n,administrative=false){
   const select=filter.querySelector('select'),list=el('div',{class:'support-ticket-list'}),more=el('div');
   select.value=initialState;
   const status=el('p',{class:'hint',role:'status'}),summary=el('p',{class:'small muted support-ticket-summary',role:'status'});
-  let categories=null,sequence=0,applied={state:initialState,id:''},shown=0;
-  const create=button('Nouvelle demande d’assistance',()=>newSupportRequest(categories),'primary');
+  number.value=ticketId?String(ticketId):'';
+  let categories=null,sequence=0,applied={state:initialState,id:number.value},shown=0;
+  const create=button('Nouvelle demande d’assistance',()=>newSupportRequest(categories,id=>{
+    number.value=String(id);number.setCustomValidity('');select.value='all';
+    return load({state:'all',id:number.value});
+  }),'primary');
   create.disabled=true;
   if(!administrative)box.append(create);
   box.append(form,button('Actualiser le suivi',()=>load(applied)),summary,status,list,more);n.append(box);
@@ -1637,7 +1653,7 @@ async function renderTicketList(n,administrative=false){
    if(form.reportValidity())load({state:select.value,id:number.value.trim(),category:administrative?category.value:null})});
   function card(t){
    const item=el('article',{class:'item'},el('h4',{text:'#'+t.id+' · '+t.subject}),
-    el('span',{class:'chip '+(t.status==='open'?'amber':'green'),text:t.status==='open'?'À examiner':'Réponse disponible'}),
+    el('span',{class:'chip '+(t.status==='open'?'amber':'green'),text:t.status==='open'?(administrative?'À examiner':'En attente de réponse'):'Réponse disponible'}),
     el('p',{class:'small muted',text:(categories[t.category]||t.category)+' · '+new Date(t.created_at).toLocaleString('fr-FR')}),administrative?null:el('p',{class:'case-text',text:t.body}));
    if(administrative&&t.status==='open')item.append(button('Examiner la demande',()=>reviewSupportTicket(t.id,categories,()=>load(applied))));
    if(!administrative&&t.response)item.append(el('h4',{text:'Réponse du support'}),el('p',{class:'case-text',text:t.response}));
@@ -1686,10 +1702,10 @@ function reviewSupportTicket(id,categories,refresh){
   showDialog('Examiner la demande #'+id,form);
 }
 function reportKind(kind){return {project:'Projet',conversation:'Conversation',message:'Message'}[kind]||kind}
-async function renderSupport(n){
+async function renderSupport(n,options={}){
   const epoch=renderEpoch,owner=appState.user,valid=()=>epoch===renderEpoch&&owner===appState.user;
   n.append(heading('Vos demandes et réponses.','Retrouvez ici le suivi de vos demandes et signalements.'));
-  await renderTicketList(n);
+  await renderTicketList(n,false,options.supportTicketId);
   if(!valid())return;
   n.append(el('p',{class:'hint',text:'Pour signaler un problème, utilisez le bouton du projet, du message ou de la conversation concernés. Cette préproduction ne propose pas de support par email ni de délai de réponse garanti.'}));
   const box=panel('Mes signalements','Suivez les incidents signalés depuis un projet, un message ou une conversation. Les chiffres concernent uniquement les dossiers chargés dans cette page.');
@@ -1787,10 +1803,12 @@ function openNotificationReply(note){
  showDialog(support?'Réponse à votre demande':'Réponse à votre signalement',content);
  const current=()=>epoch===renderEpoch&&owner===appState.user&&content.isConnected&&dialog.open;
  async function load(){
+  let ticketId=null;
   clear(content).append(el('p',{role:'status',text:'Chargement de la réponse…'}));
   try{
    const data=await api('/notifications/'+note.id+'/reply');
    if(!current())return;
+   if(support)ticketId=data.id;
    const title=support?'Demande #'+data.id+' · '+data.subject:'Signalement #'+data.id+' · '+reportKind(data.kind)+' #'+data.target_id;
    clear(content).append(el('h4',{text:title}),el('h4',{text:'Réponse de l’équipe'}),
     el('p',{class:'case-text',text:data.reply||'Dossier traité sans réponse écrite.'}),
@@ -1800,7 +1818,7 @@ function openNotificationReply(note){
    clear(content).append(el('p',{role:'alert',text:error.message}));
    if(![401,403,404].includes(error.status))content.append(button('Réessayer',load));
   }
-  if(current())content.append(button('Voir mon assistance',()=>{dialog.close();go('support')},'link'));
+  if(current())content.append(button('Voir mon assistance',()=>{dialog.close();go('support',{supportTicketId:ticketId})},'link'));
  }
  load();
 }
