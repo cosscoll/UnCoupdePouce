@@ -125,3 +125,29 @@ def test_ticket_filters_find_old_cases_and_keep_pagination_private(setup):
     assert len({r['id'] for r in combined})==54 and all(r['status']=='open' for r in combined)
     for params in [{'ticket_id':0},{'ticket_id':2**64},{'status':'unknown'}]:
         assert owner.get('/api/v4/support',params=params).status_code==422
+
+
+def test_admin_ticket_search_combines_filters_before_pagination_and_keeps_the_detail_private(setup):
+    v=setup
+    with v['mod'].connect() as db:
+        def add(category,state):
+            return db.execute('INSERT INTO support_tickets(owner_id,subject,category,body,status,created_at) VALUES(?,?,?,?,?,?)',
+                              (v['rid'],'Question',category,'Contenu privé',state,v['mod'].now())).lastrowid
+        old=add('messaging','resolved')
+        for _ in range(52):
+            add('messaging','open')
+        add('other','open')
+    path='/api/v4/admin/support'
+    def fetch(**params):return v['admin'].get(path,params=params).json()
+    assert fetch(ticket_id=old)['items']==[]
+    rows=fetch(ticket_id=old,status='all',category='messaging')['items']
+    assert [r['id'] for r in rows]==[old]
+    assert set(rows[0])=={'id','subject','category','status','created_at'}
+    assert fetch(ticket_id=old,status='resolved',category='other')['items']==[]
+    first=fetch(category='messaging')
+    older=fetch(category='messaging',before_id=first['next_before_id'])
+    assert len({r['id'] for r in first['items']+older['items']})==52
+    for client in (v['requester'],v['pro']):
+        assert client.get(path,params={'ticket_id':old,'status':'all'}).status_code==403
+    for invalid in ({'category':'unlisted'},{'ticket_id':-1},{'status':'bad'}):
+        assert v['admin'].get(path,params=invalid).status_code==422

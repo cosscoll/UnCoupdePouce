@@ -50,32 +50,35 @@ def install(m):
             audit(c,user,'support_created',cur.lastrowid);c.execute('COMMIT')
             return {'id':cur.lastrowid,'status':'open'}
 
+    def ticket_page(c,columns,criteria,before_id):
+        where=[]
+        params=[]
+        for column,value in criteria:
+            if value is not None:
+                where.append(column+'=?')
+                params.append(value)
+        if before_id is not None:
+            where.append('id<?')
+            params.append(before_id)
+        condition=' WHERE '+' AND '.join(where) if where else ''
+        return page(c.execute('SELECT '+columns+' FROM support_tickets'+condition+' ORDER BY id DESC LIMIT 51',params).fetchall())
+
     @app.get('/api/v4/support')
     def own(before_id:int|None=Query(default=None,gt=0,le=9223372036854775807),
             ticket_id:int|None=Query(default=None,gt=0,le=9223372036854775807),
             status:Literal['open','resolved']|None=None,user=Depends(m.get_user)):
-        where=['owner_id=?']
-        params=[user['id']]
-        if ticket_id is not None:
-            where.append('id=?')
-            params.append(ticket_id)
-        if status is not None:
-            where.append('status=?')
-            params.append(status)
         with m.authenticated_db(user,write=False) as c:
-            if before_id is not None:
-                where.append('id<?')
-                params.append(before_id)
-            return page(c.execute('SELECT id,subject,category,body,status,response,created_at,resolved_at '
-                                  'FROM support_tickets WHERE '+' AND '.join(where)+' ORDER BY id DESC LIMIT 51',params).fetchall())
+            return ticket_page(c,'id,subject,category,body,status,response,created_at,resolved_at',
+                               [('owner_id',user['id']),('status',status),('id',ticket_id)],before_id)
 
     @app.get('/api/v4/admin/support')
-    def queue(status:Literal['open','resolved']='open',before_id:int|None=Query(default=None,gt=0,le=9223372036854775807),user=Depends(m.require('admin'))):
+    def queue(status:Literal['open','resolved','all']='open',
+              before_id:int|None=Query(default=None,gt=0,le=9223372036854775807),
+              ticket_id:int|None=Query(default=None,gt=0,le=9223372036854775807),
+              category:Category|None=None,user=Depends(m.require('admin'))):
         with m.authenticated_db(user,write=False) as c:
-            # No body, response or account identifiers in the queue.
-            return page(c.execute('''SELECT id,subject,category,status,created_at FROM support_tickets
-                WHERE status=? AND id<COALESCE(?,9223372036854775807) ORDER BY id DESC LIMIT 51''',
-                (status,before_id)).fetchall())
+            return ticket_page(c,'id,subject,category,status,created_at',
+                               [('status',None if status=='all' else status),('category',category),('id',ticket_id)],before_id)
 
     @app.post('/api/v4/admin/support/{id}/review')
     def review(id:int,body:Reason,user=Depends(m.require('admin'))):

@@ -2308,7 +2308,7 @@ test('beta feedback preserves form contents after a server error',async()=>{
 test('UX release: clearly labelled 2026-12-02 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
  assert.match(html,/Suivi des chantiers sélectionnés · 2 décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-suivi-assistance-20261202'));
+ assert.ok(html.includes('/assets/app.js?v=ucp-moderation-assistance-20261203'));
  assert.ok(html.includes('/assets/style.css?v=ucp-notifications-20261201'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
@@ -3118,5 +3118,31 @@ test('ticket search preserves the loaded page on a failed older page and ignores
   finish(page([32],null));await tick();
   assert.match(d.querySelector('.support-ticket-list').textContent,/Dossier 91/);
   assert.doesNotMatch(d.querySelector('.support-ticket-list').textContent,/Dossier 32/);
+ }finally{x.close()}
+});
+
+test('moderation can locate a ticket across states without opening its private details',async()=>{
+ const ticket={id:71,subject:'Question exemple',category:'other',status:'open',created_at:'2026-12-02'};
+ const page=items=>({items,categories:{other:'Autre demande'},next_before_id:null});
+ let resolved=false;
+ const url='/api/v4/admin/support?status=all&ticket_id=71&category=other';
+ const x=await boot({'/api/session':{id:99,name:'Admin',role:'admin',csrf:'admin-token'},
+  '/api/v4/admin':{reports:[],projects:[],users:[]},'/api/v4/admin/support':page([]),
+  [url]:()=>page([{...ticket,status:resolved?'resolved':'open'}]),
+  'POST /api/v4/admin/support/71/review':{ticket:{...ticket,body:'Ma demande privée',owner_name:'Camille'}},
+  'POST /api/v4/admin/support/71/resolve':()=>{resolved=true;return {ok:true}}
+ });
+ try{
+  const w=x.w,d=w.document;await w.go('moderation');
+  const status=d.querySelector('[name=ticket_status]');status.value='all';
+  d.querySelector('[name=ticket_category]').value='other';input(w,'[name=ticket_id]','71');submit(w,'#view form');await tick();
+  assert.match(d.querySelector('.support-ticket-list').textContent,/Question exemple/);
+  assert.equal(x.calls.filter(c=>c.method==='POST').length,0);
+  savedButton(w,'Examiner la demande','#view').click();input(w,'#dialog textarea','Je vérifie cette demande.');submit(w,'#dialog form');await tick();
+  savedButton(w,'Répondre et clôturer la demande','#dialog').click();input(w,'#dialog textarea','Voici la réponse du support.');submit(w,'#dialog form');await tick();
+  assert.equal(status.value,'all');assert.equal(d.querySelector('[name=ticket_id]').value,'71');
+  assert.match(d.querySelector('.support-ticket-list').textContent,/Réponse disponible/);
+  assert.equal(savedButton(w,'Examiner la demande','#view'),undefined);
+  assert.equal(x.calls.filter(c=>c.url===url).length,2);
  }finally{x.close()}
 });

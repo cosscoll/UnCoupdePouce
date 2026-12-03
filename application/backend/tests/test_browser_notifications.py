@@ -83,8 +83,28 @@ def test_browser_notification_to_chantier_on_phone_and_desktop(setup):
                     ticket=v['call'](v[role],token,'post','/api/v4/support',json={'category':'messaging',
                         'subject':'Suivi du chantier','body':'Comment retrouver la réponse ?'}).json()['id']
                     admin_path=f'/api/v4/admin/support/{ticket}'
-                    for action,reason in [('review','Consultation interne du dossier'),('resolve','Votre réponse de test est disponible.')]:
-                        assert v['call'](v['admin'],v['admcsrf'],'post',admin_path+'/'+action,json={'reason':reason}).status_code==200
+                    if role=='requester':
+                        post('/cookie',{'cookie':{'name':'ucp_lab_sid','value':v['admin'].cookies['ucp_lab_sid'],'path':'/','httpOnly':True}})
+                        post('/url',{'url':base+'/particulier#moderation'})
+                        wait_for(lambda:script("return !!document.querySelector('[name=ticket_category] option[value=messaging]')"))
+                        script(f"document.querySelector('[name=ticket_id]').value='{ticket}';document.querySelector('[name=ticket_status]').value='all';document.querySelector('[name=ticket_category]').value='messaging'")
+                        click('Rechercher')
+                        wait_for(lambda:script(f"return document.querySelector('.support-ticket-summary').textContent.includes('Demande #{ticket}')"))
+                        assert not script("return document.querySelector('.support-ticket-list').textContent.includes('Comment retrouver la réponse ?')")
+                        click('Examiner la demande')
+                        script("document.querySelector('#dialog textarea').value='Consultation interne du dossier'")
+                        click('Ouvrir la demande','dialog')
+                        wait_for(lambda:script("return document.querySelector('#dialog .case-text')?.textContent.includes('Comment retrouver la réponse ?')"))
+                        click('Répondre et clôturer la demande','dialog')
+                        script("document.querySelector('#dialog textarea').value='Votre réponse de test est disponible.'")
+                        click('Enregistrer la décision','dialog')
+                        wait_for(lambda:script("return document.querySelector('.support-ticket-list').textContent.includes('Réponse disponible')"))
+                        assert script("return document.querySelector('[name=ticket_id]').value")==str(ticket)
+                        post('/url',{'url':base+'/api/health'})
+                        post('/cookie',{'cookie':{'name':'ucp_lab_sid','value':v[role].cookies['ucp_lab_sid'],'path':'/','httpOnly':True}})
+                    else:
+                        for action,reason in [('review','Consultation interne du dossier'),('resolve','Votre réponse de test est disponible.')]:
+                            assert v['call'](v['admin'],v['admcsrf'],'post',admin_path+'/'+action,json={'reason':reason}).status_code==200
                     post('/url',{'url':base+'/'+path+'#notifications'})
                     wait_for(lambda:script("return !!document.querySelector('#view article')"))
                     script("const s=document.querySelector('[name=notification_topic]');s.value='support';s.dispatchEvent(new Event('change'))")
