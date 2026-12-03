@@ -11,10 +11,14 @@ Le demandeur ou professionnel choisit un thème, un objet et décrit son besoin.
 La demande est enregistrée sous son propre compte. Une copie exacte déjà ouverte
 est refusée, y compris lors d'envois simultanés. Les listes personnelles sont
 paginées et montrent l'état ainsi que la réponse du support. Le bouton Actualiser
-permet de reprendre le suivi sans renvoyer la demande.
+permet de reprendre le suivi sans renvoyer la demande. Après l’envoi d’une demande
+ou d’un retour de test, son numéro est confirmé et sa fiche est affichée. Depuis
+la notification de réponse, « Voir mon assistance » retrouve cette même fiche.
+« Afficher toutes mes demandes » rétablit la liste complète.
 
 Dans Modération, l'administrateur ne voit d'abord que les métadonnées des demandes
-ouvertes. Ouvrir un dossier nécessite un motif interne et une consultation auditée
+ouvertes par défaut. Il peut combiner le numéro, le thème et l’état pour retrouver
+une demande ancienne ou clôturée. Ouvrir un dossier actif nécessite un motif interne et une consultation auditée
 avant restitution de son contenu. La réponse est impossible avant un examen
 journalisé par ce même administrateur. Réponse, clôture, date et notification
 interne sont enregistrées dans une seule transaction. Une seconde clôture est

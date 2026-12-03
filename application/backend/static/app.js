@@ -138,6 +138,18 @@ function ask(title,desc,fn,success,onSuccess){
  showDialog(title,body);
 }
 
+function supportSender(form){
+ const note=el('p',{role:'alert',hidden:true});
+ form.append(note);
+ return async payload=>{
+  if(acting)return null;
+  note.hidden=true;
+  return action(async()=>{
+   try{return await api('/v4/support',{method:'POST',body:payload})}
+   catch(error){if(!error.stale){note.textContent=error.message;note.hidden=false}throw error}
+  });
+ };
+}
 function openBetaFeedback(){
  const role=appState.user?.role;
  if(!['requester','professional'].includes(role))return;
@@ -146,15 +158,18 @@ function openBetaFeedback(){
   field('Sur quelle étape êtes-vous bloqué ?','subject','text',{minlength:5,maxlength:105,placeholder:'Exemple : envoyer une candidature'}),
   field('Que s’est-il passé ?','body','textarea',{minlength:10,maxlength:1940,placeholder:'J’ai essayé de… Je pensais obtenir… À la place, j’ai observé… Appareil ou navigateur (facultatif).'}),
   el('button',{type:'submit',class:'primary',text:'Envoyer mon retour de test'}));
+ const send=supportSender(form);
  form.addEventListener('submit',async event=>{
   event.preventDefault();
   if(!appState.user||appState.user.role!==role)return;
   const values=formValue(form),token=dialogEpoch;
   const payload={category:'other',subject:'Bêta UCP : '+values.subject.trim(),
    body:'Parcours : '+(role==='requester'?'particulier':'professionnel')+'\n'+values.body.trim()};
-  const result=await action(()=>api('/v4/support',{method:'POST',body:payload}),
-   'Retour de test enregistré dans Assistance.');
-  if(result&&token===dialogEpoch&&$('#dialog').open){$('#dialog').close();await go('support')}
+  const result=await send(payload);
+  if(result&&token===dialogEpoch&&$('#dialog').open){
+   $('#dialog').close();msg('Retour de test enregistré sous le numéro '+result.id+'.','success');
+   await go('support',{supportTicketId:result.id});
+  }
  });
  showDialog('Signaler un problème pendant le test',form);
 }
@@ -1606,14 +1621,10 @@ function newSupportRequest(categories,onCreated){
   const form=el('form',{},el('p',{class:'hint',text:'Données fictives uniquement. Ne transmettez aucun mot de passe, code d’accès ou document personnel. Le support de préproduction ne promet aucun délai et n’envoie pas d’email.'}),
     field('Objet de votre demande','subject','text',{minlength:5,maxlength:120}),field('Thème','category','select',{options:{'':'Choisissez un thème',...categories}}),
     field('Expliquez votre demande','body','textarea',{minlength:10,maxlength:2000}),el('button',{type:'submit',class:'primary',text:'Envoyer ma demande'}));
-  const errorNote=el('p',{role:'alert',hidden:true});form.append(errorNote);
+  const send=supportSender(form);
   form.addEventListener('submit',async e=>{
-    e.preventDefault();if(acting)return;
-    errorNote.hidden=true;
-    const result=await action(async()=>{
-      try{return await api('/v4/support',{method:'POST',body:formValue(form)})}
-      catch(error){if(!error.stale){errorNote.textContent=error.message;errorNote.hidden=false}throw error}
-    });
+    e.preventDefault();
+    const result=await send(formValue(form));
     if(!result||epoch!==renderEpoch||!form.isConnected||!$('#dialog').open)return;
     $('#dialog').close();
     msg('Demande #'+result.id+' enregistrée.','success');

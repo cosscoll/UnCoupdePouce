@@ -2269,7 +2269,7 @@ test('professional beta guide shows the approval requirement and profile entry',
 test('beta feedback posts one private support ticket with CSRF and role',async()=>{
  const x=await boot({
   'POST /api/v4/support':{id:82,status:'open'},
-  '/api/v4/support':{items:[],next_before_id:null,categories:{other:'Autre demande'}}
+  '/api/v4/support?ticket_id=82':{items:[{id:82,status:'open',subject:'Bêta UCP : Publication fictive',category:'other',created_at:'2026-12-03'}],next_before_id:null,categories:{other:'Autre demande'}}
  });
  try{
   const d=x.w.document;
@@ -2287,7 +2287,8 @@ test('beta feedback posts one private support ticket with CSRF and role',async()
   assert.match(sent.body.subject,/^Bêta UCP : Publication/);
   assert.match(sent.body.body,/Parcours : particulier/);
   assert.equal(d.querySelector('#dialog').open,false);
-  assert.equal(x.w.location.hash,'#support');
+  assert.equal(x.w.location.hash,'#support');assert.equal(d.querySelector('[name=ticket_id]').value,'82');
+  assert.match(d.querySelector('.support-ticket-list').textContent,/En attente de réponse/);
  }finally{x.close()}
 });
 test('beta feedback preserves form contents after a server error',async()=>{
