@@ -84,6 +84,10 @@ def test_postgres_full_journey_persistence_and_confidentiality(pg):
         r=pro.post(path,json={'body':'Bonjour, échange fictif.'},headers={'Idempotency-Key':'test-retry-1234567890'})
         assert r.status_code==201,r.text
     assert len(requester.get(path).json()['items'])==1
+    found=requester.post(path+'/search',json={'text':'BONJOUR'}).json()
+    assert [row['body'] for row in found['items']]==['Bonjour, échange fictif.']
+    assert pro.post(path+'/search',json={'text':'%'}).json()['items']==[]
+    assert other.post(path+'/search',json={'text':'Bonjour'}).status_code==403
     assert other.get(path).status_code==403
     # Separate SQL connection sees committed records and hashed sessions.
     with pg.connect() as db:

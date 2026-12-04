@@ -3216,3 +3216,29 @@ test('checking an uncertain refusal retries the read and never repeats the decis
   }finally{x.close()}
  }
 });
+
+test('searching the current conversation ignores late results and retries the same older page',async()=>{
+ let finish,attempts=0;
+ const row=body=>({body,sender_id:1,created_at:'2026-12-04T10:00:00Z'});
+ const x=await boot({'/api/conversations/12/messages?limit=40':{items:[]},
+  'POST /api/conversations/12/messages/search':({body})=>{
+   if(body.text==='ancien')return new Promise(resolve=>{finish=resolve});
+   if(!body.before_id)return {items:[row('Premier résultat')],next_before_id:45};
+   assert.equal(body.before_id,45);return ++attempts===1?{status:503,data:{detail:'Réessayez'}}:{items:[row('<b>Deuxième résultat</b>')],next_before_id:null};
+  }});
+ try{
+  const w=x.w,d=w.document,holder=d.createElement('section');d.querySelector('#view').append(holder);
+  await w.openChat(holder,{application_id:12,peer:'Atelier',title:'Cuisine'});
+  savedButton(w,'Rechercher dans cet échange','#view').click();
+  for(const term of ['ancien','résultat']){
+   input(w,'#dialog [name=message_search]',term);submit(w,'#dialog form');await tick();
+  }
+  finish({items:[row('Réponse dépassée')],next_before_id:null});await tick();
+  savedButton(w,'Résultats plus anciens','#dialog').click();await tick();
+  assert.equal(d.querySelectorAll('.message-search-results article').length,1);
+  savedButton(w,'Réessayer la recherche','#dialog').click();await tick();
+  const results=d.querySelector('.message-search-results');
+  assert.equal(results.children.length,2);assert.equal(results.querySelector('b'),null);
+  assert.doesNotMatch(results.textContent,/dépassée/);
+ }finally{x.close()}
+});
