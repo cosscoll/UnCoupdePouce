@@ -1108,6 +1108,30 @@ function renderCandidateCards(box,apps,projectId,suspended,canOpenExchange,proje
     $('#dialog').close();review();
    });
    reload.hidden=true;
+   const verify=button('Vérifier la décision',async()=>{
+    if(acting||!verify.isConnected)return;
+    const token=dialogEpoch,epoch=renderEpoch;
+    const current=()=>token===dialogEpoch&&epoch===renderEpoch&&verify.isConnected&&$('#dialog').open;
+    const page=await action(()=>api('/projects/'+projectId+'/applications'));
+    if(!current())return;
+    if(!Array.isArray(page?.items)){
+     failure.textContent='La vérification n’a pas abouti. Vous pouvez la relancer.';return;
+    }
+    const candidate=page.items.find(item=>item.id===a.id);
+    $('#dialog').close();
+    if(accept&&candidate?.status==='accepted'){
+     msg('Sélection confirmée pour '+nameOf(a)+'.','success');
+     await go('conversations',{conversationId:a.id});
+    }else{
+     await review();
+     if(appState.user?.role==='requester'&&renderEpoch===epoch+1){
+      if(candidate?.status==='pending')msg('Cette candidature est toujours en attente. Vous pouvez reprendre son examen.');
+      else if(!accept&&candidate?.status==='rejected')msg('Refus confirmé pour '+nameOf(a)+'.','success');
+      else msg('Les candidatures ont changé. Consultez leur état actuel.');
+     }
+    }
+   });
+   verify.hidden=true;
    const context=projectTitle?'Chantier : '+projectTitle+'. ':'';
    ask((accept?'Choisir ':'Ne pas retenir ')+nameOf(a)+' ?',context+(accept?
     'Les autres candidatures en attente seront refusées. Après confirmation, vous pourrez consulter l’échange de ce projet. L’envoi dépend des droits de messagerie du professionnel.':
@@ -1120,7 +1144,12 @@ function renderCandidateCards(box,apps,projectId,suspended,canOpenExchange,proje
      }catch(error){
       if(failure.isConnected&&!error.stale){
        failure.textContent=error.message;failure.hidden=false;reload.hidden=!projectId;
-       if(projectId&&[403,404,409].includes(error.status)){
+       const uncertain=projectId&&(error.status===0||error.status===408||error.status>=500);
+       if(uncertain){
+        failure.textContent='La confirmation n’est pas arrivée. Vérifiez la décision avant de poursuivre.';
+        verify.hidden=false;reload.hidden=true;
+       }
+       if(projectId&&(uncertain||[403,404,409].includes(error.status))){
         const submit=$('#dialog-content .primary');if(submit)submit.disabled=true;
        }
       }
@@ -1128,7 +1157,7 @@ function renderCandidateCards(box,apps,projectId,suspended,canOpenExchange,proje
      }
     },accept?'Professionnel sélectionné.':'Candidature non retenue.',
     accept?()=>go('conversations',{conversationId:a.id}):projectId?review:null);
-   $('#dialog-content').append(failure,reload);
+   $('#dialog-content').append(failure,verify,reload);
    if(back)$('#dialog-content').append(button('Revenir au comparatif',()=>{if(!acting)back()},'link'));
   }
   const chosen=new Set(),checks=[];

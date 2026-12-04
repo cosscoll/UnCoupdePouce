@@ -2312,7 +2312,7 @@ test('beta feedback preserves form contents after a server error',async()=>{
 test('UX release: clearly labelled 2026-12-02 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
  assert.match(html,/Suivi des chantiers sélectionnés · 2 décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-verifier-candidature-20261203'));
+ assert.ok(html.includes('/assets/app.js?v=ucp-verifier-selection-20261204'));
  assert.ok(html.includes('/assets/style.css?v=ucp-notifications-20261201'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
@@ -3190,6 +3190,29 @@ test('an interrupted candidacy can be verified without sending another applicati
    assert.equal(x.calls.filter(c=>c.method==='POST').length,1);
    if(registered)assert.equal(d.activeElement.id,'application-72');
    else{assert.equal(send.disabled,false);assert.equal(d.activeElement,send);assert.match(d.querySelector('#view').textContent,/Aucune candidature de votre compte/)}
+  }finally{x.close()}
+ }
+});
+
+test('checking an uncertain refusal retries the read and never repeats the decision',async()=>{
+ for(const persisted of [false,true]){
+  const project={id:27,title:'Cuisine',trade:'plomberie',town:'Toulouse',status:'open',photos:[]};
+  let reads=0;
+  const x=await boot({'/api/v4/projects/27':project,'/api/projects/27/applications':()=>{
+   reads++;
+   if(reads===2)return {status:503,data:{detail:'Lecture indisponible'}};
+   return {items:[{id:52,professional_name:'Atelier',status:persisted&&reads>1?'rejected':'pending'}]};
+  },'POST /api/applications/52/reject':()=>{throw Error('interrompu')}});
+  try{
+   const w=x.w,d=w.document;await w.projectDetail(project,{reviewPending:true});
+   savedButton(w,'Ne pas retenir','#candidate-52').click();savedButton(w,'Confirmer','#dialog').click();await tick();
+   const verify=savedButton(w,'Vérifier la décision','#dialog');
+   assert.equal(verify.hidden,false);assert.equal(savedButton(w,'Confirmer','#dialog').disabled,true);
+   verify.click();await tick();assert.match(d.querySelector('#dialog [role=alert]').textContent,/vérification n’a pas abouti/);
+   verify.click();await tick();await tick();
+   assert.equal(d.querySelector('#dialog').open,false);
+   assert.match(d.querySelector('#alert').textContent,persisted?/Refus confirmé/:/toujours en attente/);
+   assert.equal(x.calls.filter(c=>c.method==='POST').length,1);
   }finally{x.close()}
  }
 });

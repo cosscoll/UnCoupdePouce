@@ -198,8 +198,13 @@ def test_browser_notification_to_chantier_on_phone_and_desktop(setup):
                         click(label,'dialog')
                         click('Revenir au comparatif','dialog')
                         click(label,'dialog')
+                        script("const original=window.fetch;window.acceptPosts=0;window.fetch=async(url,opts)=>{const res=await original(url,opts);if(opts?.method==='POST'&&url.endsWith('/accept')){window.acceptPosts++;if(res.ok)throw Error('Confirmation perdue')}return res}")
                         click('Confirmer','dialog')
+                        wait_for(lambda:script("return [...document.querySelectorAll('#dialog button')].some(b=>b.textContent==='Vérifier la décision'&&!b.hidden)"))
+                        assert script("return document.querySelector('#dialog .primary').disabled")
+                        click('Vérifier la décision','dialog')
                         wait_for(lambda:script("return document.querySelector('.chat')?.textContent.includes('Profil retenu : Équipe zinc')"))
+                        assert script('return window.acceptPosts')==1
                         rows=v['requester'].get(f'/api/projects/{second}/applications').json()['items']
                         assert [row['id'] for row in rows if row['status']=='accepted']==[linked]
                         assert sum(row['status']=='rejected' for row in rows)==1
