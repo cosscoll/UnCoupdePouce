@@ -897,3 +897,27 @@ def test_beta_revoke_access_refuses_unknown_profile_and_preserves_csrf(setup):
     url='/api/admin/professionals/999999/revoke-test-subscription'
     assert v['call'](v['admin'],v['admcsrf'],'post',url).status_code==404
     assert v['requester'].get('/api/admin/queue').status_code==403
+
+
+def test_private_message_search_pages_and_literal_characters(setup):
+    v=setup
+    approve(v,paid=True)
+    job=project(v)
+    aid=v['call'](v['pro'],v['pcsrf'],'post',f'/api/projects/{job}/apply').json()['id']
+    assert v['call'](v['requester'],v['rcsrf'],'post',f'/api/applications/{aid}/accept').status_code==200
+    with v['mod'].connect() as c:
+        for i in range(65):
+            body=f'Acompte 10%_! pour le lot {i}' if i<25 else 'Autre texte'
+            c.execute('INSERT INTO messages(application_id,sender_id,body,created_at) VALUES(?,?,?,?)',
+                      (aid,v['pid'],body,v['mod'].now()))
+    def lookup(role,csrf,term,**extra):
+        return v['call'](v[role],v[csrf],'post',f'/api/conversations/{aid}/messages/search',json={'text':term,**extra})
+    page=lookup('requester','rcsrf','ACOMPTE 10%_!').json()
+    assert len(page['items'])==20 and page['items'][0]['body'].endswith('24')
+    rest=lookup('pro','pcsrf','%_!',before_id=page['next_before_id']).json()
+    assert len(rest['items'])==5 and rest['next_before_id'] is None
+    assert len({m['id'] for m in page['items']+rest['items']})==25
+    assert lookup('requester','rcsrf','   ').status_code==422
+    assert lookup('intruder','icsrf','Acompte').status_code in (403,404)
+    assert v['call'](v['admin'],v['admcsrf'],'post',f'/api/admin/professionals/{v["pid"]}/revoke-test-subscription').status_code==200
+    assert lookup('pro','pcsrf','Acompte').status_code==403

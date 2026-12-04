@@ -2312,7 +2312,7 @@ test('beta feedback preserves form contents after a server error',async()=>{
 test('UX release: clearly labelled 2026-12-02 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
  assert.match(html,/Suivi des chantiers sélectionnés · 2 décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-verifier-selection-20261204'));
+ assert.ok(html.includes('/assets/app.js?v=ucp-recherche-messages-20261204'));
  assert.ok(html.includes('/assets/style.css?v=ucp-notifications-20261201'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');

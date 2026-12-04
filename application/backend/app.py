@@ -1353,6 +1353,27 @@ def read_messages(aid:int,user=Depends(get_user),
                 'next_before_id':page[0]['id'] if after_id is None and len(rows)>size else None,
                 'more_recent':after_id is not None and len(rows)>size}
 
+class MessageSearch(BaseModel):
+    text:str=Field(min_length=1,max_length=120)
+    before_id:int|None=Field(default=None,ge=1,le=9223372036854775807)
+
+@app.post('/api/conversations/{aid}/messages/search')
+def search_messages(aid:int,body:MessageSearch,user=Depends(get_user)):
+    term=body.text.strip()
+    if not term:error(422,'Saisissez un mot ou une expression.')
+    pattern='%'+term.replace('!','!!').replace('%','!%').replace('_','!_')+'%'
+    with authenticated_db(user,write=False) as c:
+        check_conversation(c,aid,user['id'])
+        query="""SELECT id,sender_id,body,created_at FROM messages
+                 WHERE application_id=? AND LOWER(body) LIKE LOWER(?) ESCAPE '!'"""
+        params=[aid,pattern]
+        if body.before_id is not None:
+            query+=' AND id<?'
+            params.append(body.before_id)
+        rows=c.execute(query+' ORDER BY id DESC LIMIT 21',params).fetchall()
+        return {'items':[dict(row) for row in rows[:20]],
+                'next_before_id':rows[19]['id'] if len(rows)>20 else None}
+
 @app.post('/api/conversations/{aid}/messages',status_code=201)
 def send_message(aid:int,body:Message,request:Request,user=Depends(get_user)):
     key=request.headers.get('Idempotency-Key')

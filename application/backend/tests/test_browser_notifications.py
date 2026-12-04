@@ -135,6 +135,16 @@ def test_browser_notification_to_chantier_on_phone_and_desktop(setup):
                     draft='Pouvez-vous préciser la date ?'
                     textarea=post('/element',{'using':'css selector','value':'.chat-compose textarea'})
                     post('/element/'+next(iter(textarea.values()))+'/value',{'text':draft})
+                    click('Rechercher dans cet échange')
+                    script("document.querySelector('[name=message_search]').value='CHANTIER'")
+                    click('Rechercher','dialog')
+                    wait_for(lambda:script("return document.querySelectorAll('.message-search-results article').length===2"))
+                    assert script("return document.querySelector('#dialog').scrollWidth <= document.querySelector('#dialog').clientWidth")
+                    script("document.querySelector('[name=message_search]').value='introuvable'")
+                    click('Rechercher','dialog')
+                    wait_for(lambda:script("return document.querySelector('#dialog').textContent.includes('Aucun message trouvé')"))
+                    click('Fermer','dialog')
+                    assert script("return document.querySelector('.chat-compose textarea').value")==draft
                     click('Consulter le chantier')
                     wait_for(lambda:script("return document.querySelector('#dialog[open] h4')?.textContent.includes('Réfection installation')"))
                     assert script("return document.querySelector('#dialog').textContent.includes('Toulouse')")

@@ -1588,6 +1588,44 @@ async function openChat(n,a,drafts=new Map()){
    };
    n.append(button('Consulter le chantier',openBrief,'outline'));
   }
+  let closeSearch=null;
+  function searchHistory(){
+   const query=field('Mot ou expression','message_search','search',{maxlength:120});
+   const input=query.querySelector('input');
+   const form=el('form',{},query,el('button',{type:'submit',class:'primary',text:'Rechercher'}));
+   const summary=el('p',{role:'status'}),results=el('div',{class:'message-search-results'});
+   const more=button('Résultats plus anciens',()=>search(term,cursor));
+   const retrySearch=button('Réessayer la recherche',()=>search(term,cursor));
+   more.hidden=retrySearch.hidden=true;
+   const content=el('div',{},form,summary,results,more,retrySearch);
+   showDialog('Rechercher dans cet échange',content);
+   const dialog=$('#dialog');
+   closeSearch=()=>{if(content.isConnected&&dialog.open){dialog.close();clear(content)}};
+   let turn=0,term='',cursor=null,total=0;
+   async function search(value,before){
+    const token=++turn;
+    term=value;cursor=before;more.hidden=retrySearch.hidden=true;
+    if(!before){clear(results);total=0}
+    summary.textContent='Recherche en cours…';
+    const current=()=>valid()&&dialog.open&&content.isConnected&&turn===token;
+    try{
+     const page=await api('/conversations/'+a.application_id+'/messages/search',{method:'POST',body:{text:value,before_id:before}});
+     if(!current())return;
+     for(const message of page.items)results.append(el('article',{class:'item'},
+      el('strong',{text:message.sender_id===actor.id?'Vous':a.peer}),el('p',{class:'case-text',text:message.body}),
+      el('small',{text:new Date(message.created_at).toLocaleString('fr-FR')})));
+     total+=page.items.length;cursor=page.next_before_id;more.hidden=!cursor;
+     summary.textContent=total?total+' message'+(total>1?'s affichés':' affiché')+' · du plus récent au plus ancien.':'Aucun message trouvé dans cet échange.';
+    }catch(error){
+     if(!current())return;
+     summary.textContent=error.message;
+     if([401,403,404].includes(error.status)){clear(results);return}
+     retrySearch.hidden=false;
+    }
+   }
+   form.addEventListener('submit',e=>{e.preventDefault();if(input.value.trim())search(input.value.trim(),null)});
+  }
+  n.append(button('Rechercher dans cet échange',searchHistory,'outline'));
   const log=el('div',{class:'chat-log','aria-live':'polite','aria-label':'Messages'});
   const input=field('Votre message','body','textarea',{maxlength:2000});
   const textarea=input.querySelector('textarea');
@@ -1660,7 +1698,7 @@ async function openChat(n,a,drafts=new Map()){
     poll();
    }catch(e){
     if(!valid())return;stop();blocked=true;
-    if(e.status===403||e.status===404){clear(log);before=latest=null;older.hidden=newer.hidden=jump.hidden=true;}
+    if(e.status===403||e.status===404){closeSearch?.();clear(log);before=latest=null;older.hidden=newer.hidden=jump.hidden=true;}
     status.textContent=e.message+' Votre saisie reste dans cette page. Aucun message n’est renvoyé automatiquement.';
     status.hidden=false;retry.hidden=false;
    }finally{busy=false;retry.disabled=older.disabled=newer.disabled=false;updateSend()}
