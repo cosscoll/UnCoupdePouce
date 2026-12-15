@@ -2318,8 +2318,8 @@ test('beta feedback preserves form contents after a server error',async()=>{
 test('UX release: clearly labelled 2026-12-15 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
  assert.match(html,/Accès et notifications · 15 décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-abonnement-20261215'));
- assert.ok(html.includes('/assets/style.css?v=ucp-abonnement-20261215'));
+ assert.ok(html.includes('/assets/app.js?v=ucp-assistance-20261215'));
+ assert.ok(html.includes('/assets/style.css?v=ucp-assistance-20261215'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
  }
@@ -3455,5 +3455,33 @@ test('admin queue displays disabled test catalogue and targets the requested pro
   savedButton(x.w,'Confirmer','#dialog').click();await tick();
   assert.deepEqual(x.calls.find(c=>c.url==='/api/admin/subscriptions/15').body,{operation:'approve',revision:3});
   assert.ok(!x.calls.some(c=>c.url.includes('/catalog/check')));
+ }finally{x.close()}
+});
+
+test('support clarification uses the current revision and keeps the original ticket',async()=>{
+ const ticket={id:41,category:'project',subject:'Chantier de test',body:'Quelle commune choisir ?',created_at:'2026-12-15T12:00:00Z',status:'open'};
+ const page={items:[ticket],categories:{project:'Un projet'},tracking:{41:{revision:1,latest:'question',updated_at:ticket.created_at}},overview:{total:1,waiting:1,action:0,reopened:0}};
+ const x=await boot({'/api/v4/support':page,'/api/v4/support/41/history':{items:[{revision:1,kind:'question',message:'Quelle est votre commune ?',created_at:ticket.created_at}]},
+  'POST /api/v4/support/41/follow-up':{ok:true},'/api/v4/support?ticket_id=41':{...page,tracking:{41:{revision:2,latest:'reply',updated_at:ticket.created_at}}}});
+ try{
+  const w=x.w,d=w.document;await w.go('support');
+  savedButton(w,'Répondre au support','#view').click();await tick();
+  assert.match(d.querySelector('#dialog').textContent,/Quelle est votre commune/);
+  input(w,'#dialog textarea','Le projet est à Toulouse.');submit(w,'#dialog form');await tick();
+  assert.deepEqual(x.calls.find(c=>c.url==='/api/v4/support/41/follow-up').body,{revision:1,message:'Le projet est à Toulouse.'});
+  assert.equal(d.querySelector('[name=ticket_id]').value,'41');
+  assert.equal(savedButton(w,'Répondre au support','#view'),undefined);
+ }finally{x.close()}
+});
+
+test('support thread prevents a stale response after another decision',async()=>{
+ const ticket={id:17,subject:'Question exemple',body:'Un détail supplémentaire',category:'other',created_at:'2026-12-15',status:'resolved',response:'Réponse du support.'};
+ const x=await boot({'/api/v4/support':{items:[ticket],tracking:{17:{revision:1,latest:'answer',updated_at:ticket.created_at}},categories:{other:'Autre demande'}},
+  '/api/v4/support/17/history':{items:[{kind:'reopen',revision:2,message:'Nouveau détail',created_at:ticket.created_at}]}});
+ try{
+  await x.w.go('support');
+  savedButton(x.w,'Demander un réexamen','#view').click();await tick();
+  assert.equal(savedButton(x.w,'Envoyer au support','#dialog').disabled,true);
+  assert.ok(savedButton(x.w,'Actualiser le dossier','#dialog'));
  }finally{x.close()}
 });

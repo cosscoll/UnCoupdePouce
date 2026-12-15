@@ -1894,6 +1894,70 @@ function newSupportRequest(categories,onCreated){
   });
   showDialog('Contacter le support',form);
 }
+function supportTimeline(entries,admin=false){
+ const names={answer:'Réponse du support',question:'Précisions demandées par le support',supplement:admin?'Complément de l’auteur':'Mon complément',reply:admin?'Précisions de l’auteur':'Mes précisions',reopen:admin?'Réouverture par l’auteur':'Ma demande de réexamen'};
+ const list=el('ol',{class:'support-thread','aria-label':'Historique des échanges'});
+ for(const entry of entries){
+  list.append(el('li',{class:['answer','question'].includes(entry.kind)?'from-support':'from-owner'},
+   el('strong',{text:names[entry.kind]||'Message'}),
+   el('p',{class:'small muted',text:new Date(entry.created_at).toLocaleString('fr-FR')}),
+   el('p',{class:'case-text',text:entry.message})));
+ }
+ return list;
+}
+function supportFollowUp(t,meta,title,refresh){
+ const dialog=$('#dialog'),epoch=renderEpoch;
+ const box=el('div',{},el('h4',{text:'#'+t.id+' · '+t.subject}),
+  el('p',{class:'case-text',text:t.body}));
+ if(meta.revision===0&&t.response)box.append(el('p',{class:'case-text',text:t.response}));
+ const send=el('button',{type:'submit',class:'primary',text:'Envoyer au support'});
+ const feedback=el('p',{role:'alert'});
+ const reload=button('Actualiser le dossier',async()=>{dialog.close();await refresh()});
+ reload.hidden=true;
+ const form=el('form',{},field(t.status==='resolved'?'Que reste-t-il à résoudre ?':'Vos précisions','message','textarea',{minlength:10,maxlength:2000}),
+  el('p',{class:'hint',text:'Utilisez des données fictives. Ne communiquez aucun mot de passe, code ni document personnel.'}),feedback,send,reload);
+ const history=el('div',{'aria-live':'polite'});
+ box.append(history);
+ if(title)box.append(form);
+ showDialog(title||'Historique de la demande',box);
+ const token=dialogEpoch;
+ const current=()=>epoch===renderEpoch&&token===dialogEpoch&&dialog.open&&box.isConnected;
+ async function read(){
+  send.disabled=true;
+  clear(history).append(el('p',{text:'Chargement du fil…'}));
+  try{
+   const data=await api('/v4/support/'+t.id+'/history');
+   if(!current())return;
+   clear(history).append(supportTimeline(data.items));
+   if((data.items.at(-1)?.revision||0)!==meta.revision){
+    history.append(el('p',{role:'alert',text:'Ce dossier a changé depuis votre dernière consultation.'}),reload);
+    reload.hidden=false;return;
+   }
+   send.disabled=false;
+  }catch(err){
+   if(current()&&!err.stale)clear(history).append(el('p',{role:'alert',text:'Impossible de charger ce fil.'}),button('Réessayer',read));
+  }
+ }
+ if(meta.revision)read();
+ form.addEventListener('submit',async e=>{
+  e.preventDefault();
+  if(acting||send.disabled||!current())return;
+  send.disabled=true;
+  const result=await action(async()=>{
+   try{return await api('/v4/support/'+t.id+'/follow-up',{method:'POST',body:{revision:meta.revision,message:formValue(form).message}})}
+   catch(error){
+    if(current()&&!error.stale){
+     feedback.textContent=error.message;
+     reload.hidden=false;
+     send.disabled=[403,404,409].includes(error.status);
+    }
+    throw error;
+   }
+  },t.status==='resolved'?'Dossier rouvert pour réexamen.':'Précisions ajoutées à votre demande.');
+  if(result&&current()){dialog.close();await refresh()}
+ });
+}
+
 async function renderTicketList(n,administrative=false,ticketId=null){
   const epoch=renderEpoch,owner=appState.user,valid=()=>epoch===renderEpoch&&owner===appState.user;
   const initialState=administrative?'open':'all';
@@ -1902,9 +1966,10 @@ async function renderTicketList(n,administrative=false,ticketId=null){
    panel('Demandes d’assistance','Retrouvez une demande par son numéro ou affichez celles qui attendent une réponse.');
   const theme=field('Thème de la demande','ticket_category','select',{required:false,options:{all:'Tous les thèmes'}});
   const category=theme.querySelector('select');
-  const filter=field('État de la demande','ticket_status','select',{required:false,options:{all:'Tous les états',open:'En attente',resolved:'Réponse disponible'}});
+  const states={all:'Tous les états',open:'En attente',action:'À traiter par le support',waiting:administrative?'En attente de l’auteur':'À compléter par moi',reopened:'Demandes rouvertes',resolved:'Réponse disponible'};
+  const filter=field('État de la demande','ticket_status','select',{required:false,options:states});
   const number=el('input',{type:'text',name:'ticket_id',inputmode:'numeric',pattern:'[1-9][0-9]*',maxlength:19,placeholder:'Ex. 42'});
-  const form=el('form',{class:'row'},filter,administrative?theme:null,el('label',{},el('span',{text:'Numéro de demande'}),number),
+  const form=el('form',{class:'row'},filter,theme,el('label',{},el('span',{text:'Numéro de demande'}),number),
     el('button',{type:'submit',class:'outline',text:'Rechercher'}),button(administrative?'Revenir aux demandes ouvertes':'Afficher toutes mes demandes',reset));
   const select=filter.querySelector('select'),list=el('div',{class:'support-ticket-list'}),more=el('div');
   select.value=initialState;
@@ -1912,22 +1977,53 @@ async function renderTicketList(n,administrative=false,ticketId=null){
   number.value=ticketId?String(ticketId):'';
   let categories=null,sequence=0,applied={state:initialState,id:number.value},shown=0;
   const create=button('Nouvelle demande d’assistance',()=>newSupportRequest(categories,id=>{
-    number.value=String(id);number.setCustomValidity('');select.value='all';
+    number.value=String(id);number.setCustomValidity('');select.value='all';category.value='all';
     return load({state:'all',id:number.value});
   }),'primary');
   create.disabled=true;
   if(!administrative)box.append(create);
-  box.append(form,button('Actualiser le suivi',()=>load(applied)),summary,status,list,more);n.append(box);
+  const snapshot=el('div',{class:'support-overview',hidden:true});
+  function shortcut(state,id=''){
+   select.value=state;category.value='all';number.value=String(id);number.setCustomValidity('');
+   return load({state,id:number.value});
+  }
+  function showOverview(data){
+   clear(snapshot);snapshot.hidden=!data?.total;
+   if(snapshot.hidden)return;
+   snapshot.append(el('strong',{text:administrative?'Tous les dossiers ouverts':'Mes dossiers ouverts'}),
+    el('div',{class:'row'},...['action','waiting','reopened'].map(key=>button(states[key]+' ('+data[key]+')',()=>shortcut(key)))));
+   if(data.oldest&&administrative){
+    const stamp=new Date(data.oldest.since);
+    const hours=Math.max(0,Math.floor((Date.now()-stamp.getTime())/3600000));
+    const duration=hours<1?'moins d’une heure':hours<24?hours+' h':Math.floor(hours/24)+' j '+(hours%24)+' h';
+    snapshot.append(button('Plus ancienne attente du support · #'+data.oldest.id+' · '+duration,()=>shortcut('action',data.oldest.id),'link'));
+   }
+  }
+  box.append(snapshot,form,button('Actualiser le suivi',()=>load(applied)),summary,status,list,more);n.append(box);
   function reset(){select.value=initialState;category.value='all';number.value='';number.setCustomValidity('');load({state:initialState,id:''})}
   number.addEventListener('input',()=>number.setCustomValidity(''));
   form.addEventListener('submit',e=>{e.preventDefault();
    const tooLarge=number.value.length===19&&number.value>'9223372036854775807';
    number.setCustomValidity(tooLarge?'Vérifiez le numéro de votre demande.':'');
-   if(form.reportValidity())load({state:select.value,id:number.value.trim(),category:administrative?category.value:null})});
-  function card(t){
+   if(form.reportValidity())load({state:select.value,id:number.value.trim(),category:category.value})});
+  function card(t,meta){
+   const waiting=meta?.latest==='question';
+   const resolved=t.status==='resolved';
+   const label=resolved?'Réponse disponible':waiting?(administrative?'Précisions demandées':'À compléter par moi'):meta?.reopened?'Réexamen en cours':administrative?'À examiner':'En attente de réponse';
    const item=el('article',{class:'item'},el('h4',{text:'#'+t.id+' · '+t.subject}),
-    el('span',{class:'chip '+(t.status==='open'?'amber':'green'),text:t.status==='open'?(administrative?'À examiner':'En attente de réponse'):'Réponse disponible'}),
+    el('span',{class:'chip '+(t.status==='open'?'amber':'green'),text:label}),
     el('p',{class:'small muted',text:(categories[t.category]||t.category)+' · '+new Date(t.created_at).toLocaleString('fr-FR')}),administrative?null:el('p',{class:'case-text',text:t.body}));
+   if(!administrative&&waiting)item.append(el('p',{class:'hint',text:'Le support a besoin de votre réponse pour poursuivre le traitement.'}));
+   if(meta?.revision)item.append(el('p',{class:'small muted',text:'Dernière activité le '+new Date(meta.updated_at).toLocaleString('fr-FR')}));
+   if(!administrative&&meta){
+    const show=()=>{
+     number.value=String(t.id);number.setCustomValidity('');select.value='all';category.value='all';
+     return load({state:'all',id:number.value});
+    };
+    const title=resolved?'Demander un réexamen':waiting?'Répondre au support':!meta.revision?'Compléter ma demande':null;
+    if(meta.revision)item.append(button('Voir le fil',()=>supportFollowUp(t,meta,null,show),'link'));
+    if(title)item.append(button(title,()=>supportFollowUp(t,meta,title,show),waiting?'primary':'outline'));
+   }
    if(administrative&&t.status==='open')item.append(button('Examiner la demande',()=>reviewSupportTicket(t.id,categories,()=>load(applied))));
    if(!administrative&&t.response)item.append(el('h4',{text:'Réponse du support'}),el('p',{class:'case-text',text:t.response}));
    return item;
@@ -1943,14 +2039,14 @@ async function renderTicketList(n,administrative=false,ticketId=null){
     const page=await api(base+(query.size?'?'+query:''));
     if(!valid()||token!==sequence)return;
     if(!Array.isArray(page.items)||!page.categories)throw Error('Réponse incomplète');
-    if(administrative&&!categories){
+    if(!categories){
      for(const [value,text] of Object.entries(page.categories))category.append(el('option',{value,text}));
     }
-    categories=page.categories;create.disabled=false;
+    categories=page.categories;create.disabled=false;showOverview(page.overview);
     if(!cursor){clear(list);shown=0}
-    for(const t of page.items)list.append(card(t));
+    for(const t of page.items)list.append(card(t,page.tracking?.[t.id]));
     shown+=page.items.length;applied=criteria;
-    const label={all:'Tous les états',open:'En attente',resolved:'Réponse disponible'}[criteria.state];
+    const label=states[criteria.state];
     summary.textContent=label+(criteria.category&&criteria.category!=='all'?' · '+categories[criteria.category]:'')+(criteria.id?' · Demande #'+criteria.id:'')+' · '+shown+' demande'+(shown>1?'s affichées':' affichée');
     status.textContent='';
     if(!shown)list.append(el('p',{class:'muted',text:criteria.id||criteria.state!=='all'?'Aucune demande ne correspond à ces critères.':'Aucune demande d’assistance pour le moment.'}));
@@ -1968,8 +2064,10 @@ function reviewSupportTicket(id,categories,refresh){
     field('Motif de consultation interne','reason','textarea',{minlength:10,maxlength:500}),el('button',{type:'submit',class:'primary',text:'Ouvrir la demande'}));
   form.addEventListener('submit',async e=>{e.preventDefault();const dialogToken=dialogEpoch;const result=await action(()=>api('/v4/admin/support/'+id+'/review',{method:'POST',body:formValue(form)}));if(!result||dialogToken!==dialogEpoch||!$('#dialog').open)return;
     const t=result.ticket,detail=el('div',{},el('h4',{text:t.subject}),el('p',{class:'small muted',text:t.owner_name+' · '+(categories[t.category]||t.category)}),el('p',{class:'case-text',text:t.body}),
+      supportTimeline(result.history||[],true),
       el('p',{class:'hint',text:'Votre réponse sera visible uniquement par l’auteur dans Assistance. Ne recopiez aucun mot de passe ou renseignement privé d’un autre compte.'}),
-      button('Répondre et clôturer la demande',()=>adminDecision('Répondre à la demande #'+id,'/v4/admin/support/'+id+'/resolve',true,'Réponse à l’auteur · visible dans Assistance',refresh),'primary'));
+      button('Répondre et clôturer la demande',()=>adminDecision('Répondre à la demande #'+id,'/v4/admin/support/'+id+'/resolve',true,'Réponse à l’auteur · visible dans Assistance',refresh,result.revision),'primary'));
+    if(result.history?.at(-1)?.kind!=='question')detail.append(button('Demander des précisions',()=>adminDecision('Demander des précisions #'+id,'/v4/admin/support/'+id+'/question',true,'Question visible par l’auteur',refresh,result.revision)));
     showDialog('Demande d’assistance #'+id,detail);
   });
   showDialog('Examiner la demande #'+id,form);
@@ -2057,7 +2155,7 @@ function notificationDestination(eventType,role){
  const requesterProjects=['new_application','application_withdrawn','review_published','review_rejected'];
  const professionalApplications=['application_accepted','application_rejected','project_closed','project_cancelled','project_suspended','project_resumed','project_updated','project_intake_paused','project_intake_resumed'];
  const chat=['new_message','linked_conversation_paused','linked_conversation_changed'];
- const assistance=['support_resolved','report_resolved'];
+ const assistance=['support_resolved','support_question','report_resolved'];
  const professionalProfile=['declaration_siret','declaration_insurance','declaration_both','declaration_clear','profile_test_authorized','profile_review_required','profile_test_suspended'];
  const enterprise=['team_requested','team_removed','team_granted','team_paused','team_resumed','team_left','team_cancelled','linked_profile_paused','linked_profile_resumed'];
  if(role==='requester'&&requesterProjects.includes(eventType))return {view:'projects',label:'Voir mes projets'};
@@ -2073,8 +2171,8 @@ function notificationDestination(eventType,role){
 function openNotificationReply(note){
  const epoch=renderEpoch,owner=appState.user;
  const content=el('div'),dialog=$('#dialog');
- const support=note.event_type==='support_resolved';
- showDialog(support?'Réponse à votre demande':'Réponse à votre signalement',content);
+ const support=['support_resolved','support_question'].includes(note.event_type);
+ showDialog(note.event_type==='support_question'?'Le support attend vos précisions':support?'Réponse à votre demande':'Réponse à votre signalement',content);
  const current=()=>epoch===renderEpoch&&owner===appState.user&&content.isConnected&&dialog.open;
  async function load(){
   let ticketId=null;
@@ -2092,7 +2190,7 @@ function openNotificationReply(note){
    clear(content).append(el('p',{role:'alert',text:error.message}));
    if(![401,403,404].includes(error.status))content.append(button('Réessayer',load));
   }
-  if(current())content.append(button('Voir mon assistance',()=>{dialog.close();go('support',{supportTicketId:ticketId})},'link'));
+  if(current())content.append(button(note.event_type==='support_question'?'Compléter ma demande':'Voir mon assistance',()=>{dialog.close();go('support',{supportTicketId:ticketId})},'link'));
  }
  load();
 }
@@ -2392,7 +2490,7 @@ async function renderAdmin(n){
  n.append(audit);
 }
 function classifyProject(p){let selected=[];const f=el('form',{},el('p',{text:p.description}),tradePicker(selected,v=>selected=v,true),field('Motif du classement','reason','textarea',{minlength:10,maxlength:500}),el('button',{type:'submit',class:'primary',text:'Confirmer les métiers'}));f.addEventListener('submit',async e=>{e.preventDefault();const r=await action(()=>api('/v4/admin/projects/'+p.id+'/classify',{method:'POST',body:{trades:selected,reason:formValue(f).reason}}),'Besoin classé et rendu accessible aux métiers concernés.');if(r){$('#dialog').close();render()}});showDialog('Classer ce besoin après lecture',f)}
-function adminDecision(title,path,value,label='Motif de la décision',refresh=render){
+function adminDecision(title,path,value,label='Motif de la décision',refresh=render,revision=undefined){
  const errorNote=el('p',{class:'status-note',role:'alert',hidden:true});
  const submit=el('button',{class:'primary',type:'submit',text:'Enregistrer la décision'});
  const reload=button('Actualiser le suivi',async()=>{if(!acting){$('#dialog').close();await refresh()}});
@@ -2401,7 +2499,7 @@ function adminDecision(title,path,value,label='Motif de la décision',refresh=re
  f.addEventListener('submit',async e=>{
   e.preventDefault();if(acting||submit.disabled)return;
   const r=await action(async()=>{
-   try{return await api(path,{method:'POST',body:{value,reason:formValue(f).reason}})}
+   try{return await api(path,{method:'POST',body:{value,reason:formValue(f).reason,revision}})}
    catch(error){
     if(f.isConnected&&$('#dialog').open&&!error.stale){
      errorNote.textContent=error.message;errorNote.hidden=false;reload.hidden=false;
@@ -2900,7 +2998,7 @@ async function renderPersonalData(target){
   }));
   const log=panel('Mes actions de démonstration','Journal limité à vos 50 événements les plus récents ; aucune activité d’un autre compte.');
   if(!data.activity.length)log.append(el('p',{class:'empty',text:'Pas encore d’événement suivi.'}));
-  const eventLabel={subscription_requested:'Demande d’accès de test',subscription_withdrawn:'Demande retirée',subscription_cancelled:'Résiliation de test',subscription_activated:'Accès accordé',subscription_declined:'Demande refusée',registry_active:'Consultation du registre · établissement actif',registry_closed:'Consultation du registre · établissement fermé',registry_unavailable:'Registre indisponible',registry_not_found:'Aucun résultat public',registry_restricted:'Diffusion limitée',registry_ceased:'Entreprise cessée',registry_inconclusive:'Résultat inconclusif',session_removed:'Autres sessions déconnectées',password_changed:'Mot de passe modifié',password_recovered:'Accès récupéré par code',recovery_created:'Code de secours créé',recovery_revoked:'Code de secours révoqué',team_granted:'Lecture des missions accordée',team_removed:'Accès salarié retiré',team_invited:'Invitation créée',team_requested:'Accès demandé',review_submitted:'Avis soumis',review_withdrawn:'Avis retiré',trade_declared:'Déclaration professionnelle enregistrée'};
+  const eventLabel={support_created:'Ouverture d’une demande',support_reopen:'Réouverture d’une demande',support_supplement:'Complément envoyé',support_reply:'Réponse au support',question_support:'Demande de précisions',subscription_requested:'Demande d’accès de test',subscription_withdrawn:'Demande retirée',subscription_cancelled:'Résiliation de test',subscription_activated:'Accès accordé',subscription_declined:'Demande refusée',registry_active:'Consultation du registre · établissement actif',registry_closed:'Consultation du registre · établissement fermé',registry_unavailable:'Registre indisponible',registry_not_found:'Aucun résultat public',registry_restricted:'Diffusion limitée',registry_ceased:'Entreprise cessée',registry_inconclusive:'Résultat inconclusif',session_removed:'Autres sessions déconnectées',password_changed:'Mot de passe modifié',password_recovered:'Accès récupéré par code',recovery_created:'Code de secours créé',recovery_revoked:'Code de secours révoqué',team_granted:'Lecture des missions accordée',team_removed:'Accès salarié retiré',team_invited:'Invitation créée',team_requested:'Accès demandé',review_submitted:'Avis soumis',review_withdrawn:'Avis retiré',trade_declared:'Déclaration professionnelle enregistrée'};
   for(const event of data.activity)log.append(el('p',{class:'mini',text:new Date(event.created_at).toLocaleString('fr-FR')+' · '+(eventLabel[event.action]||event.action+' · '+event.target_type+' #'+event.target_id)}));
   box.append(button('Télécharger mon export JSON local',async()=>{
     const epoch=renderEpoch;

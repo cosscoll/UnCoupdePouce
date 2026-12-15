@@ -300,6 +300,7 @@ NOTIFICATION_TYPES = {
     'project_intake_paused': 'Le demandeur a mis les nouvelles candidatures en pause. Votre candidature est conservée ; les échanges restent soumis aux droits en cours.',
     'project_intake_resumed': 'Le demandeur reçoit de nouveau des candidatures. Votre candidature conserve son état ; les échanges restent soumis aux droits en cours.',
     'new_message': 'Un nouveau message fictif vous attend dans une conversation.',
+    'support_question': 'Le support attend des précisions de votre part. Répondez dans Assistance.',
     'support_resolved': 'Une réponse à votre demande d’assistance est disponible dans Assistance.',
     'report_resolved': 'Une réponse à votre signalement est disponible dans Assistance.',
     'profile_test_authorized': 'Votre profil a été autorisé pour les tests. Cette autorisation ne vérifie ni votre entreprise ni vos assurances.',
@@ -323,7 +324,7 @@ NOTICE_TOPICS = {
                  'project_closed','project_cancelled','project_suspended','project_resumed','project_updated',
                  'project_intake_paused','project_intake_resumed'),
     'messages': ('new_message','linked_conversation_paused','linked_conversation_changed'),
-    'support': ('support_resolved','report_resolved'),
+    'support': ('support_resolved','support_question','report_resolved'),
     'account': ('declaration_siret','declaration_insurance','declaration_both','declaration_clear','session_removed','recovery_created','recovery_revoked','password_recovered','password_changed','team_requested','team_removed','team_granted','team_paused','team_resumed','team_left','team_cancelled','review_published','review_rejected','profile_test_authorized','profile_review_required','profile_test_suspended',
                 'test_access_activated','test_access_revoked','subscription_declined','subscription_changed','account_suspended','account_restored',
                 'linked_profile_paused','linked_profile_resumed'),
@@ -342,8 +343,8 @@ def queue_notice(connection, recipient_id, event_type, entity_id):
     """Internal-only notice. No SMTP, no push service, no personal data in text."""
     if event_type not in NOTIFICATION_TYPES:
         raise ValueError('Unknown internal notification')
-    connection.execute('INSERT INTO notifications(recipient_id,event_type,entity_id,created_at) VALUES(?,?,?,?)',
-                       (recipient_id,event_type,entity_id,now()))
+    return connection.execute('INSERT INTO notifications(recipient_id,event_type,entity_id,created_at) VALUES(?,?,?,?)',
+                       (recipient_id,event_type,entity_id,now())).lastrowid
 
 def get_user(request:Request):
     t = request.cookies.get('ucp_lab_sid','')
@@ -450,9 +451,14 @@ def notification_reply(notification_id:Annotated[int,PathParam(gt=0,le=922337203
                        (notification_id,user['id'])).fetchone()
         params=(note['entity_id'],user['id']) if note else None
         row=None
-        if note and note['event_type']=='support_resolved':
-            row=c.execute('''SELECT id,subject,body AS request,response AS reply FROM support_tickets
-                             WHERE id=? AND owner_id=? AND status='resolved' ''',params).fetchone()
+        if note and note['event_type'] in ('support_resolved','support_question'):
+            row=c.execute('''SELECT t.id,t.subject,t.body AS request,e.message AS reply FROM support_tickets t
+                JOIN support_entries e ON e.ticket_id=t.id WHERE t.id=? AND t.owner_id=? AND e.notice_id=?''',
+                (*params,notification_id)).fetchone()
+            if not row and note['event_type']=='support_resolved':
+                row=c.execute('''SELECT id,subject,body AS request,response AS reply FROM support_tickets
+                                 WHERE id=? AND owner_id=? AND status='resolved' AND NOT EXISTS
+                                 (SELECT 1 FROM support_entries e WHERE e.ticket_id=support_tickets.id)''',params).fetchone()
         elif note and note['event_type']=='report_resolved':
             row=c.execute('''SELECT id,kind,target_id,reason AS request,resolution AS reply FROM reports
                              WHERE id=? AND reporter_id=? AND status='resolved' ''',params).fetchone()
@@ -1600,6 +1606,12 @@ def account_export(user=Depends(get_user)):
         own_photos=[{'id':r['id'],'draft_id':r['draft_id'],'jpeg_base64':base64.b64encode(r['body']).decode()} for r in c.execute('SELECT photos.id,draft_id,body FROM photos JOIN drafts ON drafts.id=photos.draft_id WHERE drafts.owner_id=?',(user['id'],))]
         own_showcases=[{'linked_profile_id':r['linked_profile_id'],'version':r['version'],'updated_at':r['updated_at'],**json.loads(r['payload'])} for r in c.execute('SELECT linked_profile_id,version,updated_at,payload FROM professional_showcases WHERE owner_id=?',(user['id'],))]
         own_support=[dict(r) for r in c.execute('SELECT id,subject,category,body,status,response,created_at,resolved_at FROM support_tickets WHERE owner_id=?',(user['id'],))]
+        threads={}
+        for entry in c.execute('''SELECT e.ticket_id,e.revision,e.kind,e.message,e.created_at FROM support_entries e
+            JOIN support_tickets t ON e.ticket_id=t.id WHERE t.owner_id=? ORDER BY e.revision''',(user['id'],)):
+            threads.setdefault(entry['ticket_id'],[]).append(dict(entry))
+        for ticket in own_support:
+            if ticket['id'] in threads:ticket['history']=threads[ticket['id']]
         own_reports=[dict(r) for r in c.execute('SELECT kind,target_id,reason,status,resolution,created_at FROM reports WHERE reporter_id=?',(user['id'],))]
         applications_owned=[dict(r) for r in c.execute('SELECT id,project_id,status,created_at FROM applications WHERE professional_id=?',(user['id'],))]
         profile=c.execute('SELECT trade,town,siren,service_areas,service_trades,approved,subscription_active FROM profiles WHERE user_id=?',(user['id'],)).fetchone()

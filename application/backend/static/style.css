@@ -652,3 +652,14 @@ body[data-space=professional] .home-priority .eyebrow{color:#a04608}
 .subscription-entry {display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:.45rem 1rem;padding:1rem 0;border-top:1px solid #dfe6e4}
 .subscription-entry p {margin:.3rem 0 0}
 .subscription-entry span {font-weight:650;font-variant-numeric:tabular-nums}
+
+.support-thread {list-style:none;padding:0;display:grid;gap:.8rem;margin:1rem 0}
+.support-thread:empty {display:none}
+.support-thread li {border-left:4px solid #337966;border-radius:.45rem;background:#edf8f3;padding:.9rem 1rem;color:#163f34;overflow-wrap:anywhere}
+.support-thread .from-owner {background:#f3f5fa;color:#293457;border-color:#6179ad}
+.support-thread p {margin:.3rem 0 0}
+.support-thread .case-text {white-space:pre-wrap}
+.support-ticket-list .item button {margin-right:.5rem;margin-top:.4rem}
+.support-overview {background:#f4f7f6;color:#173b34;border-radius:1rem;padding:1rem;margin:1rem 0}
+.support-overview .row {gap:.6rem;flex-wrap:wrap;margin:.6rem 0}
+.support-overview button {white-space:normal;overflow-wrap:anywhere;min-height:44px}
