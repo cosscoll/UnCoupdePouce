@@ -3240,5 +3240,17 @@ test('searching the current conversation ignores late results and retries the sa
   const results=d.querySelector('.message-search-results');
   assert.equal(results.children.length,2);assert.equal(results.querySelector('b'),null);
   assert.doesNotMatch(results.textContent,/dépassée/);
+  assert.deepEqual(Array.from(results.querySelectorAll('mark'),m=>m.textContent),['résultat','résultat']);
+  const picker=d.querySelector('#dialog select');
+  picker.value='2';picker.dispatchEvent(new w.Event('change'));
+  assert.equal(d.activeElement,results.children[1]);
+  results.children[1].querySelector('button').click();
+  assert.equal(d.activeElement,picker);
+  input(w,'#dialog [name=message_search]','nouveau');
+  assert.equal(results.children.length,0);
+  assert.equal(picker.options.length,1);
+  savedButton(w,'Effacer la recherche','#dialog').click();
+  assert.equal(d.activeElement.name,'message_search');
+  assert.equal(d.activeElement.value,'');
  }finally{x.close()}
 });
