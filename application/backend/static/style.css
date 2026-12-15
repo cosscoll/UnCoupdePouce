@@ -644,3 +644,11 @@ body[data-space=professional] .home-priority .eyebrow{color:#a04608}
 #team-access article[hidden] {display:none}
 #team-access article {overflow-wrap:anywhere}
 #team-access select {max-width:100%}
+
+.subscription-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:1rem;margin:1rem 0}
+.subscription-grid .panel {margin:0;min-width:0}
+.subscription-grid button {margin:.3rem .6rem .3rem 0}
+.subscription-amount {display:block;font-size:clamp(1.45rem,3.8vw,2.1rem);letter-spacing:-.04em;margin:.8rem 0}
+.subscription-entry {display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:.45rem 1rem;padding:1rem 0;border-top:1px solid #dfe6e4}
+.subscription-entry p {margin:.3rem 0 0}
+.subscription-entry span {font-weight:650;font-variant-numeric:tabular-nums}

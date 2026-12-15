@@ -229,7 +229,7 @@ function openBetaGuide(){
 }
 
 function roleNavigation(role){
- const items=role==='requester'?[['requester-home','Mon accueil','home'],['projects','Mes projets','projects'],['conversations','Messages','messages']]:role==='professional'?[['professional-home','Vue d’ensemble','home'],['projects','Trouver des projets','search'],['favorites','Mes favoris','heart'],['applications','Mes candidatures','briefcase'],['conversations','Messages','messages'],['profile','Mon profil','profile'],['enterprise','Mon entreprise','people']]:[['admin','Vue d’ensemble','home'],['moderation','Modération','shield'],['catalog','Métiers du bâtiment','settings']];
+ const items=role==='requester'?[['requester-home','Mon accueil','home'],['projects','Mes projets','projects'],['conversations','Messages','messages']]:role==='professional'?[['professional-home','Vue d’ensemble','home'],['projects','Trouver des projets','search'],['favorites','Mes favoris','heart'],['applications','Mes candidatures','briefcase'],['conversations','Messages','messages'],['profile','Mon profil','profile'],['enterprise','Mon entreprise','people'],['subscription','Mon abonnement','briefcase']]:[['admin','Vue d’ensemble','home'],['subscriptions','Abonnements','briefcase'],['moderation','Modération','shield'],['catalog','Métiers du bâtiment','settings']];
  return [...items,['support','Assistance','help'],['notifications','Notifications','bell'],['personal-data','Mon compte','profile']];
 }
 function initialView(role){
@@ -270,7 +270,7 @@ async function render(options={}){
  if(!appState.view)appState.view=initialView(u.role);menu();$('#account-actions').hidden=appState.view!=='personal-data';
  const target=clear($('#view'));target.append(el('div',{class:'loading',text:'Chargement de votre espace…'}));const fragment=document.createElement('div');
  try{
-  const f={'requester-home':renderRequesterHome,'professional-home':renderProfessionalHome,projects:renderProjects,favorites:renderFavorites,applications:renderApplications,conversations:renderConversations,profile:renderProfile,enterprise:renderEnterprise,admin:renderAdmin,moderation:renderModeration,catalog:renderCatalog,support:renderSupport,notifications:renderNotifications,'personal-data':renderPersonalData}[appState.view];
+  const f={'requester-home':renderRequesterHome,'professional-home':renderProfessionalHome,projects:renderProjects,favorites:renderFavorites,applications:renderApplications,conversations:renderConversations,profile:renderProfile,enterprise:renderEnterprise,subscription:renderSubscription,subscriptions:renderSubscriptionQueue,admin:renderAdmin,moderation:renderModeration,catalog:renderCatalog,support:renderSupport,notifications:renderNotifications,'personal-data':renderPersonalData}[appState.view];
   await f(fragment,options);if(epoch===renderEpoch)target.replaceChildren(...fragment.childNodes);
  }catch(e){if(epoch===renderEpoch){clear(target);viewError(target,e)}}
 }
@@ -553,6 +553,7 @@ async function renderProfessionalHome(n){
    button('Voir ma déclaration',()=>go('profile',{focusDeclaration:true})));
   const p=data.profile;
   node.append(el('p',{class:'status-note',text:!p?'Profil à compléter':p.approved?'Profil autorisé pour les tests':'Profil en attente d’examen'}));
+  if(p)node.append(button('Mon abonnement',()=>go('subscription'),'link'));
   if(p)node.append(el('p',{class:'hint',text:p.subscription_active?'Accès messagerie de test actif, sous réserve de sélection et d’un profil actif.':'Accès messagerie de test inactif. Retrouvez les explications dans vos candidatures.'}));
   node.append(el('p',{class:'small muted',text:'Aucune certification professionnelle ni souscription payante réelle.'}));
  });
@@ -1604,6 +1605,7 @@ async function renderApplications(n,{applicationId,memberId,fromNotice,applicati
     $('#dialog-content').append(notice,refresh);
    }));
 
+   if(a.status==='accepted'&&state==='test_access_required')card.append(button('Gérer mon abonnement',()=>go('subscription')));
    if(a.status==='accepted'&&state==='linked_inactive')card.append(button('Voir le profil dans Mon entreprise',()=>go('enterprise'),'link'));
    if(a.status==='accepted'&&['test_access_required','unavailable'].includes(state))card.append(button('Contacter l’assistance',()=>go('support'),'link'));
    if(a.status==='accepted'&&state==='project_suspended')card.append(button('Signaler cet échange',()=>report('conversation',a.id),'link'));
@@ -2056,12 +2058,13 @@ function notificationDestination(eventType,role){
  const professionalApplications=['application_accepted','application_rejected','project_closed','project_cancelled','project_suspended','project_resumed','project_updated','project_intake_paused','project_intake_resumed'];
  const chat=['new_message','linked_conversation_paused','linked_conversation_changed'];
  const assistance=['support_resolved','report_resolved'];
- const professionalProfile=['declaration_siret','declaration_insurance','declaration_both','declaration_clear','profile_test_authorized','profile_review_required','profile_test_suspended','test_access_activated','test_access_revoked'];
+ const professionalProfile=['declaration_siret','declaration_insurance','declaration_both','declaration_clear','profile_test_authorized','profile_review_required','profile_test_suspended'];
  const enterprise=['team_requested','team_removed','team_granted','team_paused','team_resumed','team_left','team_cancelled','linked_profile_paused','linked_profile_resumed'];
  if(role==='requester'&&requesterProjects.includes(eventType))return {view:'projects',label:'Voir mes projets'};
  if(role==='professional'&&professionalApplications.includes(eventType))return {view:'applications',label:'Voir mes candidatures'};
  if(chat.includes(eventType))return {view:'conversations',label:'Voir mes messages'};
  if(assistance.includes(eventType))return {view:'support',label:'Ouvrir l’assistance'};
+ if(role==='professional'&&['subscription_changed','subscription_declined','test_access_activated','test_access_revoked'].includes(eventType))return {view:'subscription',label:'Voir mon abonnement'};
  if(role==='professional'&&professionalProfile.includes(eventType))return {view:'profile',label:'Voir mon profil'};
  if(role==='professional'&&enterprise.includes(eventType))return {view:'enterprise',label:'Voir mon entreprise'};
  if(['session_removed','account_suspended','account_restored','recovery_created','recovery_revoked','password_recovered','password_changed'].includes(eventType))return {view:'personal-data',label:'Voir mon compte'};
@@ -2276,12 +2279,111 @@ function betaAdminQueue(queue){
  draw();
  return box;
 }
+async function renderSubscription(n){
+ const data=await api('/subscription');
+ const {pricing:p,state,revision,selected}=data;
+ const business=p.plan==='enterprise';
+ const states={missing:'Profil à compléter',review:'Profil à faire valider',inactive:'Accès inactif',pending:'Demande en attente',active:'Accès actif'};
+ const events={requested:'Accès demandé',withdrawn:'Demande retirée',cancelled:'Accès résilié',activated:'Accès activé',revoked:'Accès retiré',declined:'Demande refusée',enterprise:'Passage en entreprise',manager_on:'Gestionnaire artisan activé',manager_off:'Gestionnaire artisan désactivé',added:'Profil ajouté',enabled:'Profil réactivé',disabled:'Profil désactivé',review:'Profil à revalider',suspended:'Profil suspendu'};
+ const amount=v=>v+' € HT/mois';
+ const date=s=>new Date(s).toLocaleString('fr-FR',{dateStyle:'medium',timeStyle:'short'});
+ n.append(heading('Mon abonnement','Bêta privée · Les tarifs sont simulés. Aucune carte bancaire, aucun prélèvement.','Actualiser',()=>render()));
+ const grid=el('div',{class:'subscription-grid'});
+ const rights=panel('Mes conversations','La candidature reste gratuite. Pour échanger, vous devez être sélectionné et disposer d’un accès actif sur un profil autorisé.');
+ rights.append(el('strong',{class:'chip violet',text:states[state]}),
+  el('p',{text:selected===1?'1 sélection sur un projet en cours.':selected+' sélections sur des projets en cours.'}));
+ function choice(operation,label,description,success){
+  rights.append(button(label,()=>ask(label+' ?',description,()=>api('/subscription',{method:'POST',body:{operation,revision}}),success),operation==='request'?'primary':'outline'));
+ }
+ if(state==='active'){
+  rights.append(button('Voir mes conversations',()=>go('conversations'),'primary'));
+  choice('cancel','Résilier mon accès de test','Les conversations concernées seront bloquées immédiatement pour les deux participants. Vos messages et candidatures seront conservés. Une nouvelle validation sera nécessaire pour réactiver les échanges.','Accès de test résilié.');
+ }else if(state==='pending'){
+  rights.append(el('p',{text:'L’équipe UCP examine votre demande. Vous recevrez sa réponse dans vos notifications. Une modification de la formule annulera la demande.'}));
+  choice('withdraw','Retirer ma demande','Aucun accès ne sera activé par cette demande. Vous pourrez en faire une autre.','Demande retirée.');
+ }else if(state==='inactive'){
+  if(data.history[0]?.kind==='declined')rights.append(el('p',{class:'hint',text:'Votre dernière demande a été refusée. L’assistance peut vous renseigner.'}),button('Contacter l’assistance',()=>go('support'),'link'));
+  choice('request','Demander l’accès de test','Formule '+(business?'Entreprise':'Artisan')+' à '+amount(p.monthly_ht)+' en simulation. Un administrateur examinera votre demande. Aucun engagement ni paiement.','Demande envoyée à l’administration UCP.');
+ }else rights.append(button('Voir mon profil',()=>go('profile'),'primary'));
+ const quote=panel(business?'Formule Entreprise':'Formule Artisan','Estimation mensuelle hors taxes, sans prorata.');
+ quote.append(el('strong',{class:'subscription-amount',text:amount(p.monthly_ht)}));
+ if(business){
+  quote.append(el('p',{text:'Base de '+p.base_ht+' € + '+p.active_artisans+' × '+p.per_active_artisan_ht+' € par profil actif.'}),
+   el('p',{text:p.linked_artisans_active+' profil(s) lié(s) actif(s) · '+(p.manager_counted_as_artisan?'Gestionnaire artisan inclus':'Gestionnaire administratif gratuit')}),
+   el('p',{class:'small',text:'Suspendre la lecture d’un salarié ne désactive pas son profil artisan.'}),
+   button('Gérer les profils',()=>go('enterprise'),'link'));
+ }else quote.append(el('p',{text:'Un seul profil artisan. Aucun frais par candidature ou conversation.'}));
+ quote.append(el('p',{class:'hint',text:'Montant à payer aujourd’hui : 0 €.'}));
+ grid.append(rights,quote);n.append(grid);
+ const log=panel('Historique de mon abonnement','Les montants correspondent aux simulations enregistrées à chaque changement. Ce relevé ne constitue pas une facture.');
+ const entries=el('div',{'aria-live':'polite'});
+ const older=button('Afficher les événements précédents',async()=>{
+  const page=await action(()=>api('/subscription?before='+cursor));
+  if(!page||!older.isConnected)return;
+  if(page.revision!==revision){msg('Votre abonnement a changé. Actualisez la page.','error');return}
+  appendPage(page);
+ });
+ let cursor;
+ function appendPage(page){
+  for(const item of page.history){
+   const plan=item.plan==='enterprise'?'Entreprise · '+item.quantity+' profil(s) actif(s)':'Artisan';
+   entries.append(el('article',{class:'subscription-entry'},
+    el('div',{},el('strong',{text:events[item.kind]||'Modification'}),el('p',{class:'small',text:date(item.created_at)+' · '+plan})),
+    el('span',{text:amount(item.monthly_ht)})));
+  }
+  cursor=page.next_before;
+  older.hidden=!cursor;
+ }
+ if(!data.history.length)entries.append(el('p',{text:'Aucun changement enregistré depuis le lancement du suivi.'}));
+ appendPage(data);
+ log.append(entries,older,button('Accéder à mon export de données',()=>go('personal-data'),'link'));n.append(log);
+}
+
+async function renderSubscriptionQueue(n){
+ const data=await api('/admin/subscriptions');
+ n.append(heading('Demandes d’abonnement',data.total+' en attente · Accès de test uniquement, sans paiement.','Actualiser',()=>render()));
+ if(!data.items.length)n.append(el('p',{class:'panel',text:'Toutes les demandes ont été traitées.'}));
+ if(data.total>data.items.length)n.append(el('p',{text:'Les 50 demandes les plus anciennes sont affichées. Les suivantes apparaîtront au fil des décisions.'}));
+ for(const item of data.items){
+  const card=panel(item.name+' · #'+item.owner_id,'Demande du '+new Date(item.created_at).toLocaleString('fr-FR'));
+  const detail=(item.plan==='enterprise'?'Entreprise · '+item.quantity+' profil(s) actif(s)':'Artisan')+' · '+item.monthly_ht+' € HT/mois en simulation.';
+  card.append(el('p',{text:detail}));
+  for(const [operation,label] of [['approve','Activer les conversations'],['decline','Refuser la demande']]){
+   const approve=operation==='approve';
+   card.append(button(label,()=>ask(label+' pour '+item.name+' ?',detail+(approve?' Seuls les échanges autorisés après sélection seront accessibles.':' Le professionnel sera averti et pourra refaire une demande.'),
+    ()=>api('/admin/subscriptions/'+item.owner_id,{method:'POST',body:{operation,revision:item.revision}}),
+    approve?'Accès activé.':'Demande refusée.'),approve?'primary':'outline'));
+  }
+  n.append(card);
+ }
+ const catalog=panel('Catalogue Stripe TEST','Contrôle des trois prix mensuels en lecture seule. La vérification ne crée aucun abonnement et ne valide pas le régime de TVA.');
+ if(!data.catalog_configured)catalog.append(el('p',{class:'hint',text:'Contrôle indisponible. La clé de lecture de test et les trois identifiants de prix doivent être configurés sur le serveur.'}));
+ else{
+  const result=el('div',{role:'status'});
+  const check=button('Vérifier les prix de test',async()=>{
+   if(acting)return;
+   clear(result).append(el('p',{text:'Vérification en cours…'}));
+   const report=await action(()=>api('/admin/subscriptions/catalog/check',{method:'POST',timeoutMs:30000}));
+   if(!result.isConnected)return;
+   clear(result);
+   if(!report?.configured){result.append(el('p',{text:'Vérification indisponible. Aucun prix confirmé.'}));return}
+   const names={artisan:'Artisan',base:'Base entreprise',profile:'Profil actif'};
+   const states={unavailable:'Indisponible',invalid:'Prix inactif ou hors test',cycle:'Périodicité ou usage incompatible',amount:'Montant, devise ou calcul incompatible',matched:'Prix mensuel conforme à la simulation'};
+   for(const item of report.items)result.append(el('p',{text:names[item.name]+' · '+item.expected_ht+' € HT attendus · '+states[item.status]}));
+  });
+  catalog.append(check,result);
+ }
+ n.append(catalog);
+
+}
+
 async function renderAdmin(n){
  n.append(heading('Le pouls de votre bêta.','Indicateurs calculés sur les données de test. Aucun chiffre commercial.'));
  const metrics=(await api('/admin/metrics')).counts;
  n.append(el('div',{class:'stat-grid'},...[['Demandes',metrics.projects],['Candidatures',metrics.applications],
   ['Mises en relation',metrics.accepted_applications],['Messages',metrics.messages]].map(([title,value])=>
   el('div',{class:'stat'},el('strong',{text:String(value??0)}),title))));
+ if(Number.isInteger(metrics.pending_subscriptions))n.append(button('Demandes d’abonnement en attente ('+metrics.pending_subscriptions+')',()=>go('subscriptions')));
  const queue=(await api('/admin/queue')).items;
  n.append(betaAdminOverview(metrics,queue),betaAdminQueue(queue));
  const audit=panel('Journal d’audit','Actions sensibles enregistrées par le serveur.');
@@ -2592,18 +2694,22 @@ async function renderEnterprise(target){
   if(!data.enterprise){
     const f=el('form');f.append(field('Nom fictif de l’entreprise','label','text',{minlength:3,placeholder:'Atelier UCP Test'}),
       el('button',{type:'submit',class:'primary',text:'Créer mon Entreprise de test'}));
-    f.addEventListener('submit',async e=>{e.preventDefault();const result=await action(()=>api('/enterprise',{method:'POST',body:formValue(f)}),'Entreprise de démonstration créée.');if(result)await render()});
+    f.addEventListener('submit',async e=>{e.preventDefault();const result=await action(()=>api('/enterprise',{method:'POST',body:{...formValue(f),revision:data.revision}}),'Entreprise de démonstration créée.');if(result)await render()});
+    if(data.preview)overview.append(el('p',{class:'hint',text:'En passant en entreprise, la simulation Artisan de '+data.preview.individual+' € HT/mois sera remplacée par une base de '+data.preview.base+' € HT/mois + '+data.preview.unit+' € par profil actif. Vos candidatures et sélections sont conservées.'+(data.request_pending?' Votre demande d’accès en cours sera annulée.':'')}));
     overview.append(el('p',{class:'hint',text:'Vous devez d’abord enregistrer votre profil de gestionnaire et obtenir l’approbation fictive de l’administrateur.'}),f);
     target.append(overview);return;
   }
   const pr=data.pricing;
+  const impact=delta=>'Simulation après modification : '+pr.monthly_ht+' € → '+(pr.monthly_ht+delta*(pr.per_active_artisan_ht??15))+' € HT/mois.'+(data.request_pending?' Votre demande d’accès en cours sera annulée.':'');
+  overview.append(button('Voir mon abonnement',()=>go('subscription'),'link'));
   overview.append(el('p',{text:data.enterprise.label}),
     el('div',{class:'line'},el('span',{class:'chip violet',text:pr.active_artisans+' profil(s) actif(s) dans la simulation'}),
       el('span',{class:'chip',text:pr.monthly_ht+' € HT/mois — SIMULATION'})),
-    el('p',{class:'quiet',text:'Calcul simulé : 20 € HT/mois de base + 15 € HT/mois par profil artisan actif, gestionnaire compris seulement s’il possède son propre profil actif. Aucun prorata ni prélèvement Stripe ; validation juridique et recette requises.'}));
+    el('p',{class:'quiet',text:'Base de '+(pr.base_ht??20)+' € HT/mois + '+(pr.per_active_artisan_ht??15)+' € HT/mois par profil artisan actif. Aucun prorata ni prélèvement.'}));
   overview.append(el('p',{class:'quiet',text:pr.linked_artisans_active+' profils liés actifs · Gestionnaire artisan : '+(pr.manager_counted_as_artisan?'OUI (siège actif fictif)':'NON (gestion administrative seule)')}));
+  overview.append(el('p',{class:'small',text:impact(pr.manager_counted_as_artisan?-1:1)}));
   overview.append(button(pr.manager_counted_as_artisan?'Désactiver mon siège artisan fictif':'Activer mon siège artisan fictif',async()=>{
-    const result=await action(()=>api('/enterprise/manager-profile',{method:'POST',body:{active:!pr.manager_counted_as_artisan}}),'Mode gestionnaire de test actualisé, sans paiement.');
+    const result=await action(()=>api('/enterprise/manager-profile',{method:'POST',body:{active:!pr.manager_counted_as_artisan,revision:data.revision}}),'Mode gestionnaire de test actualisé, sans paiement.');
     if(result)await render();
   }));
   target.append(overview);
@@ -2613,8 +2719,8 @@ async function renderEnterprise(target){
     el('fieldset',{},el('legend',{text:'Métiers exercés (1 à 5)'}),tradePicker(specialties,()=>{},true)),
     field('Communes (séparées par des virgules)','zones','text',{placeholder:'Toulouse, Blagnac'}),
     el('button',{type:'submit',class:'primary',text:'Ajouter un profil de test'}));
-  f.addEventListener('submit',async e=>{e.preventDefault();const v=formValue(f);if(!specialties.length){msg('Choisissez au moins un métier pour ce profil.','error');f.querySelector('input[type=search]').focus();return}const body={alias:v.alias,trades:[...specialties],zones:v.zones.split(',').map(x=>x.trim()).filter(Boolean)};const result=await action(()=>api('/enterprise/artisans',{method:'POST',body}),'Profil artisan fictif ajouté.');if(result)await render()});
-  formBox.append(f);target.append(formBox);
+  f.addEventListener('submit',async e=>{e.preventDefault();const v=formValue(f);if(!specialties.length){msg('Choisissez au moins un métier pour ce profil.','error');f.querySelector('input[type=search]').focus();return}const body={revision:data.revision,alias:v.alias,trades:[...specialties],zones:v.zones.split(',').map(x=>x.trim()).filter(Boolean)};const result=await action(()=>api('/enterprise/artisans',{method:'POST',body}),'Profil artisan fictif ajouté.');if(result)await render()});
+  formBox.append(el('p',{class:'hint',text:impact(1)}),f);target.append(formBox);
   const profiles=panel('Artisans liés à l’entreprise','Désactiver un profil retire ses candidatures en attente et bloque le chat de ses candidatures sélectionnées. Les participants concernés sont informés dans leurs notifications internes.');
   if(!data.members.length)profiles.append(el('p',{class:'empty',text:'Aucun profil artisan lié à ce compte de test.'}));
   for(const x of data.members){
@@ -2626,8 +2732,8 @@ async function renderEnterprise(target){
     }
     line.append(button(x.is_active?'Désactiver ce profil':'Réactiver ce profil',()=>ask(
       x.is_active?'Désactiver ce profil lié ?':'Réactiver ce profil lié ?',
-      x.is_active?(Number.isInteger(x.pending_count)?'Au dernier chargement : '+x.pending_count+' en attente, '+x.selected_count+' sélection(s) sur des projets en cours. ':'')+'Tout accès salarié à ce profil sera révoqué définitivement. Les candidatures en attente de « '+x.alias+' » seront retirées. Les sélections restent dans le suivi, mais leurs messages deviennent inaccessibles tant que ce profil est inactif. Les participants concernés recevront une notification interne. Aucun prélèvement réel.':'Les candidatures retirées ne seront pas rétablies. Le chat sera de nouveau contrôlé selon toutes les autorisations ; la réactivation ne garantit pas son ouverture. Les participants concernés recevront une notification interne. Aucun prélèvement réel.',
-      ()=>api(`/enterprise/artisans/${x.id}/set-active`,{method:'POST',body:{active:!x.is_active}})
+      impact(x.is_active?-1:1)+' '+(x.is_active?(Number.isInteger(x.pending_count)?'Au dernier chargement : '+x.pending_count+' en attente, '+x.selected_count+' sélection(s) sur des projets en cours. ':'')+'Tout accès salarié à ce profil sera révoqué définitivement. Les candidatures en attente de « '+x.alias+' » seront retirées. Les sélections restent dans le suivi, mais leurs messages deviennent inaccessibles tant que ce profil est inactif. Les participants concernés recevront une notification interne. Aucun prélèvement réel.':'Les candidatures retirées ne seront pas rétablies. Le chat sera de nouveau contrôlé selon toutes les autorisations ; la réactivation ne garantit pas son ouverture. Les participants concernés recevront une notification interne. Aucun prélèvement réel.'),
+      ()=>api(`/enterprise/artisans/${x.id}/set-active`,{method:'POST',body:{active:!x.is_active,revision:data.revision}})
     )));profiles.append(line);
   }
   target.append(profiles);
@@ -2794,7 +2900,7 @@ async function renderPersonalData(target){
   }));
   const log=panel('Mes actions de démonstration','Journal limité à vos 50 événements les plus récents ; aucune activité d’un autre compte.');
   if(!data.activity.length)log.append(el('p',{class:'empty',text:'Pas encore d’événement suivi.'}));
-  const eventLabel={registry_active:'Consultation du registre · établissement actif',registry_closed:'Consultation du registre · établissement fermé',registry_unavailable:'Registre indisponible',registry_not_found:'Aucun résultat public',registry_restricted:'Diffusion limitée',registry_ceased:'Entreprise cessée',registry_inconclusive:'Résultat inconclusif',session_removed:'Autres sessions déconnectées',password_changed:'Mot de passe modifié',password_recovered:'Accès récupéré par code',recovery_created:'Code de secours créé',recovery_revoked:'Code de secours révoqué',team_granted:'Lecture des missions accordée',team_removed:'Accès salarié retiré',team_invited:'Invitation créée',team_requested:'Accès demandé',review_submitted:'Avis soumis',review_withdrawn:'Avis retiré',trade_declared:'Déclaration professionnelle enregistrée'};
+  const eventLabel={subscription_requested:'Demande d’accès de test',subscription_withdrawn:'Demande retirée',subscription_cancelled:'Résiliation de test',subscription_activated:'Accès accordé',subscription_declined:'Demande refusée',registry_active:'Consultation du registre · établissement actif',registry_closed:'Consultation du registre · établissement fermé',registry_unavailable:'Registre indisponible',registry_not_found:'Aucun résultat public',registry_restricted:'Diffusion limitée',registry_ceased:'Entreprise cessée',registry_inconclusive:'Résultat inconclusif',session_removed:'Autres sessions déconnectées',password_changed:'Mot de passe modifié',password_recovered:'Accès récupéré par code',recovery_created:'Code de secours créé',recovery_revoked:'Code de secours révoqué',team_granted:'Lecture des missions accordée',team_removed:'Accès salarié retiré',team_invited:'Invitation créée',team_requested:'Accès demandé',review_submitted:'Avis soumis',review_withdrawn:'Avis retiré',trade_declared:'Déclaration professionnelle enregistrée'};
   for(const event of data.activity)log.append(el('p',{class:'mini',text:new Date(event.created_at).toLocaleString('fr-FR')+' · '+(eventLabel[event.action]||event.action+' · '+event.target_type+' #'+event.target_id)}));
   box.append(button('Télécharger mon export JSON local',async()=>{
     const epoch=renderEpoch;

@@ -2318,8 +2318,8 @@ test('beta feedback preserves form contents after a server error',async()=>{
 test('UX release: clearly labelled 2026-12-15 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
  assert.match(html,/Accès et notifications · 15 décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-equipe-20261215'));
- assert.ok(html.includes('/assets/style.css?v=ucp-equipe-20261215'));
+ assert.ok(html.includes('/assets/app.js?v=ucp-abonnement-20261215'));
+ assert.ok(html.includes('/assets/style.css?v=ucp-abonnement-20261215'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
  }
@@ -3421,5 +3421,39 @@ test('team access keeps the panel open and clears missions on pause',async()=>{
   assert.ok(panel.open);
   assert.doesNotMatch(panel.textContent,/Salle de bain/);
   assert.ok(savedButton(x.w,'Rétablir la lecture','#team-access'));
+ }finally{x.close()}
+});
+
+test('subscription prompts for confirmation and sends only the operation and current revision',async()=>{
+ let pending=false;
+ const x=await boot({'/api/session':savedProSession,
+  '/api/subscription':()=>({state:pending?'pending':'inactive',selected:0,revision:pending?9:8,pricing:{plan:'individual',monthly_ht:29},history:[]}),
+  'POST /api/subscription':()=>{pending=true;return {ok:true}}
+ });
+ try{
+  await x.w.go('subscription');
+  const view=x.w.document.querySelector('#view');
+  assert.match(view.textContent,/29 € HT/);
+  savedButton(x.w,'Demander l’accès de test','#view').click();
+  assert.equal(pending,false);
+  savedButton(x.w,'Confirmer','#dialog').click();await tick();
+  assert.deepEqual(x.calls.find(c=>c.method==='POST'&&c.url==='/api/subscription').body,{operation:'request',revision:8});
+  assert.ok(savedButton(x.w,'Retirer ma demande','#view'));
+ }finally{x.close()}
+});
+
+test('admin queue displays disabled test catalogue and targets the requested profile',async()=>{
+ const x=await boot({'/api/session':{id:99,name:'Admin',role:'admin',csrf:'admin-token'},
+  '/api/admin/metrics':{counts:{}},'/api/admin/queue':{items:[]},'/api/admin/audit':{items:[]},
+  '/api/admin/subscriptions':{total:1,items:[{owner_id:15,name:'Pro test',revision:3,created_at:'2026-12-15T12:00:00Z',plan:'enterprise',quantity:2,monthly_ht:50}],catalog_configured:false},
+  'POST /api/admin/subscriptions/15':{ok:true}
+ });
+ try{
+  await x.w.go('subscriptions');
+  assert.match(x.w.document.querySelector('#view').textContent,/Contrôle indisponible/);
+  savedButton(x.w,'Activer les conversations','#view').click();
+  savedButton(x.w,'Confirmer','#dialog').click();await tick();
+  assert.deepEqual(x.calls.find(c=>c.url==='/api/admin/subscriptions/15').body,{operation:'approve',revision:3});
+  assert.ok(!x.calls.some(c=>c.url.includes('/catalog/check')));
  }finally{x.close()}
 });

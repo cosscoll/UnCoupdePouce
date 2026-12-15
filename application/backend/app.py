@@ -23,6 +23,7 @@ import sys
 sys.path.insert(0, str(ROOT))
 from demo_access import DEMO_ROLES
 import trade_registry
+import subscriptions
 from hosting import Hosting, database_url
 from project_budget import Budget, MAX_BUDGET
 from project_dimensions import MeasuredBudget
@@ -156,6 +157,7 @@ def init_db():
           CREATE INDEX IF NOT EXISTS idx_applications_professional_created ON applications(professional_id,created_at);
           CREATE INDEX IF NOT EXISTS idx_messages_app ON messages(application_id);
         ''')
+        c.executescript(subscriptions.SCHEMA)
         cols=[r['name'] for r in c.execute('PRAGMA table_info(profiles)').fetchall()]
         if 'service_areas' not in cols:
             c.execute("ALTER TABLE profiles ADD COLUMN service_areas TEXT NOT NULL DEFAULT '[]'")
@@ -303,6 +305,8 @@ NOTIFICATION_TYPES = {
     'profile_test_authorized': 'Votre profil a été autorisé pour les tests. Cette autorisation ne vérifie ni votre entreprise ni vos assurances.',
     'profile_review_required': 'Après modification de votre profil, une nouvelle revue est nécessaire. Votre autorisation et votre accès de test ont été désactivés.',
     'profile_test_suspended': 'Votre autorisation professionnelle de test a été désactivée, ainsi que votre accès de test aux conversations.',
+    'subscription_declined': 'Votre demande d’accès de test a été refusée. Vous pouvez contacter l’assistance.',
+    'subscription_changed': 'Votre formule a changé. Vérifiez le nouveau montant simulé avant de renouveler votre demande.',
     'test_access_activated': 'Votre accès de test aux conversations a été activé. Les autres conditions d’accès restent applicables. Aucun paiement ni abonnement réel.',
     'test_access_revoked': 'Votre accès de test aux conversations a été retiré par l’équipe UCP. Votre profil professionnel reste autorisé ; aucun paiement réel.',
     'account_suspended': 'Votre compte a été suspendu et ses sessions révoquées. Cet événement reste dans votre historique après réactivation.',
@@ -321,7 +325,7 @@ NOTICE_TOPICS = {
     'messages': ('new_message','linked_conversation_paused','linked_conversation_changed'),
     'support': ('support_resolved','report_resolved'),
     'account': ('declaration_siret','declaration_insurance','declaration_both','declaration_clear','session_removed','recovery_created','recovery_revoked','password_recovered','password_changed','team_requested','team_removed','team_granted','team_paused','team_resumed','team_left','team_cancelled','review_published','review_rejected','profile_test_authorized','profile_review_required','profile_test_suspended',
-                'test_access_activated','test_access_revoked','account_suspended','account_restored',
+                'test_access_activated','test_access_revoked','subscription_declined','subscription_changed','account_suspended','account_restored',
                 'linked_profile_paused','linked_profile_resumed'),
 }
 
@@ -586,6 +590,7 @@ class EditProject(MeasuredBudget):
 
 
 class EnterpriseAccountCreate(BaseModel):
+    revision: StrictInt | None = Field(default=None,ge=0)
     label: str = Field(min_length=3,max_length=100)
     @field_validator('label')
     @classmethod
@@ -595,10 +600,12 @@ class EnterpriseAccountCreate(BaseModel):
         return clean
 
 class ManagerArtisanMode(BaseModel):
+    revision: StrictInt | None = Field(default=None,ge=0)
     active: bool
 
 
 class LinkedArtisanCreate(BaseModel):
+    revision: StrictInt | None = Field(default=None,ge=0)
     alias: str = Field(min_length=3,max_length=70)
     trades: list[str] = Field(min_length=1,max_length=5)
     zones: list[str] = Field(min_length=1,max_length=20)
@@ -626,6 +633,7 @@ class LinkedArtisanCreate(BaseModel):
 @app.post('/api/enterprise',status_code=201)
 def create_enterprise(body:EnterpriseAccountCreate,user=Depends(require('professional'))):
     with authenticated_db(user,write=True) as c:
+        subscriptions.check(sys.modules[__name__],c,user['id'],body.revision)
         profile=c.execute('SELECT approved FROM profiles WHERE user_id=?',(user['id'],)).fetchone()
         if not profile or not profile['approved']:
             error(403,'Seul un gestionnaire de test approuvé peut créer un compte Entreprise fictif')
@@ -638,6 +646,7 @@ def create_enterprise(body:EnterpriseAccountCreate,user=Depends(require('profess
             error(409,'Un compte Entreprise de test existe déjà pour ce gestionnaire')
         c.execute('INSERT INTO audit(actor_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)',
                   (user['id'],'create_lab_enterprise','enterprise',cur.lastrowid,now()))
+        subscriptions.record(sys.modules[__name__],c,user['id'],'enterprise')
         c.execute('COMMIT')
     return {'id':cur.lastrowid,'label':body.label,'simulation':True}
 
@@ -645,7 +654,11 @@ def create_enterprise(body:EnterpriseAccountCreate,user=Depends(require('profess
 def my_enterprise(user=Depends(require('professional'))):
     with authenticated_db(user,write=False) as c:
         account=c.execute('SELECT id,label,manager_artisan_active FROM enterprise_accounts WHERE owner_id=?',(user['id'],)).fetchone()
-        if not account:return {'enterprise':None,'members':[],'pricing':None}
+        if not account:
+            current=subscriptions.summary(c,user['id'])
+            return {'enterprise':None,'members':[],'pricing':None,'revision':current['revision'],
+                    'request_pending':current['state']=='pending',
+                    'preview':{'individual':subscriptions.INDIVIDUAL,'base':subscriptions.BASE,'unit':subscriptions.UNIT}}
         items=c.execute('''SELECT e.id,e.alias,e.service_trades,e.service_areas,e.is_active,
                    COUNT(a.id) AS application_count,
                    COUNT(CASE WHEN a.status='pending' THEN 1 END) AS pending_count,
@@ -654,6 +667,7 @@ def my_enterprise(user=Depends(require('professional'))):
                    LEFT JOIN applications a ON a.linked_profile_id=e.id AND a.professional_id=?
                    LEFT JOIN projects p ON p.id=a.project_id
                    WHERE e.enterprise_id=? GROUP BY e.id,e.alias,e.service_trades,e.service_areas,e.is_active ORDER BY e.id''',(user['id'],account['id'])).fetchall()
+        event=subscriptions.last(c,user['id'])
         manager=c.execute('SELECT approved FROM profiles WHERE user_id=?',(user['id'],)).fetchone()
     members=[]
     for r in items:
@@ -663,17 +677,16 @@ def my_enterprise(user=Depends(require('professional'))):
         members.append(item)
     manager_active=bool(account['manager_artisan_active']) and bool(manager and manager['approved'])
     linked_count=sum(int(x['is_active']) for x in members)
-    count=linked_count+int(manager_active)
     return {'enterprise':dict(account),'members':members,
-            'pricing':{'currency':'EUR','monthly_ht':20+15*count,'base_ht':20,
-                       'per_active_artisan_ht':15,'active_artisans':count,
-                       'linked_artisans_active':linked_count,
-                       'manager_counted_as_artisan':manager_active,'billing':'SIMULATION — AUCUN STRIPE'}}
+            'revision':event['revision'] if event else 0,
+            'request_pending':bool(event and event['kind']=='requested'),
+            'pricing':subscriptions.pricing(True,linked_count,manager_active)}
 
 @app.post('/api/enterprise/manager-profile')
 def set_enterprise_manager_artisan(body:ManagerArtisanMode,user=Depends(require('professional'))):
     # Explicit opt-in to an ACTIVE artisan seat; an administrative login alone is free.
     with authenticated_db(user,write=True) as c:
+        subscriptions.check(sys.modules[__name__],c,user['id'],body.revision)
         row=c.execute('''SELECT e.id,e.manager_artisan_active,p.approved
             FROM enterprise_accounts e JOIN profiles p ON p.user_id=e.owner_id
             WHERE e.owner_id=?''',(user['id'],)).fetchone()
@@ -684,6 +697,7 @@ def set_enterprise_manager_artisan(body:ManagerArtisanMode,user=Depends(require(
                   (int(body.active),row['id']))
         c.execute('INSERT INTO audit(actor_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)',
                   (user['id'],'toggle_manager_lab_artisan','enterprise',row['id'],now()))
+        subscriptions.record(sys.modules[__name__],c,user['id'],'manager_on' if body.active else 'manager_off')
         c.execute('COMMIT')
     return {'ok':True,'manager_counted_as_artisan':body.active,
             'note':'Simulation du nombre de sièges sans facturation Stripe, TVA ou prorata'}
@@ -691,6 +705,7 @@ def set_enterprise_manager_artisan(body:ManagerArtisanMode,user=Depends(require(
 @app.post('/api/enterprise/artisans',status_code=201)
 def create_linked_artisan(body:LinkedArtisanCreate,user=Depends(require('professional'))):
     with authenticated_db(user,write=True) as c:
+        subscriptions.check(sys.modules[__name__],c,user['id'],body.revision)
         owner=c.execute('''SELECT e.id, p.approved FROM enterprise_accounts e
             JOIN profiles p ON p.user_id=e.owner_id WHERE e.owner_id=?''',(user['id'],)).fetchone()
         if not owner or not owner['approved']:error(403,'Compte gestionnaire de test non approuvé')
@@ -700,6 +715,7 @@ def create_linked_artisan(body:LinkedArtisanCreate,user=Depends(require('profess
             VALUES(?,?,?,?,?)''',(owner['id'],body.alias,json.dumps(body.trades),json.dumps(body.zones,ensure_ascii=False),now()))
         c.execute('INSERT INTO audit(actor_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)',
                   (user['id'],'create_linked_lab_artisan','linked_artisan',cur.lastrowid,now()))
+        subscriptions.record(sys.modules[__name__],c,user['id'],'added')
         c.execute('COMMIT')
     return {'id':cur.lastrowid,'active':True,'note':'Profil d’artisan fictif, aucun login individuel'}
 
@@ -707,6 +723,7 @@ def create_linked_artisan(body:LinkedArtisanCreate,user=Depends(require('profess
 def set_linked_artisan_active(linked_id:int,body:dict,user=Depends(require('professional'))):
     if type(body.get('active')) is not bool:error(422,'Paramètre booléen active obligatoire')
     with authenticated_db(user,write=True) as c:
+        subscriptions.check(sys.modules[__name__],c,user['id'],body.get('revision'))
         row=c.execute('''SELECT a.id,a.is_active,e.owner_id FROM enterprise_artisans a
              JOIN enterprise_accounts e ON e.id=a.enterprise_id WHERE a.id=?''',(linked_id,)).fetchone()
         if not row:error(404,'Profil lié introuvable')
@@ -724,6 +741,7 @@ def set_linked_artisan_active(linked_id:int,body:dict,user=Depends(require('prof
             queue_notice(c,application['requester_id'],'linked_conversation_changed' if body['active'] else 'linked_conversation_paused',application['id'])
         c.execute('INSERT INTO audit(actor_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)',
                   (user['id'],'toggle_linked_lab_artisan','linked_artisan',linked_id,now()))
+        subscriptions.record(sys.modules[__name__],c,user['id'],'enabled' if body['active'] else 'disabled')
         c.execute('COMMIT')
     return {'ok':True,'active':body['active'],'note':'Aucune facture réelle et aucun prélèvement Stripe'}
 
@@ -1062,6 +1080,7 @@ def save_profile(body:Profile,user=Depends(require('professional'))):
         # A change of professional scope invalidates pending proposals on earlier terms.
         c.execute("UPDATE applications SET status='rejected' WHERE professional_id=? AND status='pending'",(user['id'],))
         if previous and (previous['approved'] or previous['subscription_active']):
+            subscriptions.record(sys.modules[__name__],c,user['id'],'review')
             queue_notice(c,user['id'],'profile_review_required',user['id'])
         c.execute('COMMIT')
     return {'ok':True,'approved':False,'note':'SIREN saisi non vérifié — revue admin obligatoire'}
@@ -1587,6 +1606,8 @@ def account_export(user=Depends(get_user)):
         interest=c.execute('SELECT wants_interview,consent,consent_version,consent_at FROM beta_interest WHERE user_id=?',(user['id'],)).fetchone()
         messages_owned=[dict(r) for r in c.execute('SELECT application_id,body,created_at FROM messages WHERE sender_id=?',(user['id'],))]
         own_notices=[dict(r) for r in c.execute('SELECT event_type,entity_id,created_at,read_at FROM notifications WHERE recipient_id=?',(user['id'],))]
+        subscription_history=[dict(r) for r in c.execute('''SELECT revision,kind,created_at,plan,quantity,monthly_ht,active
+            FROM subscription_events WHERE owner_id=? ORDER BY revision DESC''',(user['id'],))]
         own_activity=[dict(r) for r in c.execute('SELECT action,target_type,target_id,created_at FROM audit WHERE actor_id=? ORDER BY id DESC',(user['id'],))]
         from saved_searches import serialize as serialize_search
         own_searches=[serialize_search(r) for r in c.execute('SELECT id,label,payload,created_at FROM saved_searches WHERE owner_id=? ORDER BY id DESC',(user['id'],))]
@@ -1605,7 +1626,7 @@ def account_export(user=Depends(get_user)):
             'profile':dict(profile) if profile else None,'beta_interest':dict(interest) if interest else None,
             'own_projects':projects_owned,'own_applications':applications_owned,'own_messages':messages_owned,
             'notification_view':own_view,'own_shared_reviews':own_reviews,'trade_declaration':dict(declaration) if declaration else None,
-            'own_notifications':own_notices,'own_activity':own_activity,'own_saved_searches':own_searches,'own_project_favorites':own_favorites,'own_enterprise':dict(own_enterprise) if own_enterprise else None,
+            'subscription_simulation':subscription_history,'own_notifications':own_notices,'own_activity':own_activity,'own_saved_searches':own_searches,'own_project_favorites':own_favorites,'own_enterprise':dict(own_enterprise) if own_enterprise else None,
             'own_linked_artisans':own_linked_artisans,'own_drafts':own_drafts,'own_photos':own_photos,'own_reports':own_reports,'own_support':own_support,'own_showcases':own_showcases,'own_feedback':own_feedback}
 
 @app.delete('/api/beta-interest')
@@ -1637,6 +1658,7 @@ def admin_metrics(user=Depends(require('admin'))):
             'requesters': c.execute("SELECT COUNT(*) FROM users WHERE role='requester'").fetchone()[0],
             'professionals': c.execute("SELECT COUNT(*) FROM users WHERE role='professional'").fetchone()[0],
             'approved_professionals': c.execute('SELECT COUNT(*) FROM profiles WHERE approved=1').fetchone()[0],
+            'pending_subscriptions':subscriptions.pending_count(c),
             'demo_subscriptions': c.execute('SELECT COUNT(*) FROM profiles WHERE subscription_active=1').fetchone()[0],
             'beta_interests': c.execute('SELECT COUNT(*) FROM beta_interest').fetchone()[0],
             'projects': c.execute('SELECT COUNT(*) FROM projects').fetchone()[0],
@@ -1681,7 +1703,9 @@ def activate_subscription(uid:int,user=Depends(require('admin'))):
         p=c.execute('SELECT approved,subscription_active FROM profiles WHERE user_id=?',(uid,)).fetchone()
         if not p or not p['approved']:error(409,'Artisan non approuvé')
         c.execute('UPDATE profiles SET subscription_active=1 WHERE user_id=?',(uid,))
-        if not p['subscription_active']:queue_notice(c,uid,'test_access_activated',uid)
+        if not p['subscription_active']:
+            subscriptions.record(sys.modules[__name__],c,uid,'activated')
+            queue_notice(c,uid,'test_access_activated',uid)
         c.execute('INSERT INTO audit(actor_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)',
                    (user['id'],'activate_simulated_subscription','professional',uid,now()))
     return {'ok':True,'payment':'NONE — simulation uniquement'}
@@ -1694,6 +1718,7 @@ def revoke_test_subscription(uid:int,user=Depends(require('admin'))):
         if not current:error(404,'Profil introuvable')
         if not current['subscription_active']:error(409,'Cet accès aux conversations de test est déjà inactif')
         c.execute('UPDATE profiles SET subscription_active=0 WHERE user_id=?',(uid,))
+        subscriptions.record(sys.modules[__name__],c,uid,'revoked')
         queue_notice(c,uid,'test_access_revoked',uid)
         c.execute('INSERT INTO audit(actor_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)',
                   (user['id'],'revoke_simulated_subscription','professional',uid,now()))
@@ -1710,6 +1735,7 @@ def suspend(uid:int,user=Depends(require('admin'))):
         if r.rowcount==0:error(404,'Profil introuvable')
         c.execute('UPDATE enterprise_accounts SET manager_artisan_active=0 WHERE owner_id=?',(uid,))
         if previous and (previous['approved'] or previous['subscription_active'] or (manager and manager['manager_artisan_active'])):
+            subscriptions.record(sys.modules[__name__],c,uid,'suspended')
             queue_notice(c,uid,'profile_test_suspended',uid)
         c.execute('INSERT INTO audit(actor_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)',
                    (user['id'],'suspend_professional','professional',uid,now()))
@@ -2047,6 +2073,7 @@ with initialization:
     install_team()
     install_reviews()
     trade_registry.install(sys.modules[__name__])
+    subscriptions.install(sys.modules[__name__])
     # Optional, one-time fictional seed under the initialization lock.
     if HOSTING.staging and os.getenv('UCP_DEMO_SEED_PASSWORD'):
         with connect() as c:
