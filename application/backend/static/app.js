@@ -770,7 +770,7 @@ if(req){
   box.append(empty('Pas encore de candidature',availability));
  }
  if(d.suspended)box.append(el('p',{class:'status-note',text:'Le projet est suspendu. Reprenez-le pour traiter les candidatures ou accéder aux échanges.'}));
- renderCandidateCards(box,apps,d.id,d.suspended,d.status!=='closed'&&!d.suspended&&!d.hidden,d.title,reviewPending&&!candidateId);n.append(box);
+ renderCandidateCards(box,apps,d.id,d.suspended,d.status!=='closed'&&!d.suspended&&!d.hidden,d.title,reviewPending&&!candidateId,d);n.append(box);
  if(d.status==='closed'&&!d.cancelled)await renderProjectFeedback(n,d);
  if(d.status==='open'&&!d.suspended){
   n.append(button(d.applications_paused?'Rouvrir les candidatures':'Mettre les candidatures en pause',()=>ask(
@@ -1086,6 +1086,28 @@ async function manageShowcasePhotos(linked){
  draw();
 }
 
+function candidateFit(project,a){
+ if(!project||a.public_details_restricted)return [];
+ const wanted=[...new Set((project.trades||(project.trades_json?JSON.parse(project.trades_json):[project.trade])).filter(Boolean))];
+ const declared=new Set((a.trades||[a.trade]).filter(Boolean));
+ const names=list=>list.map(t=>trades[t]||t).join(' · ');
+ const rows=[];
+ if(wanted.length){
+  const common=wanted.filter(t=>declared.has(t)),other=wanted.filter(t=>!declared.has(t));
+  rows.push(['Métiers demandés et déclarés',names(common)||'Aucun métier en commun affiché']);
+  if(other.length)rows.push(['Métiers à confirmer',names(other)]);
+ }
+ if(project.town){
+  const normalize=t=>t.trim().normalize('NFC').replace(/\s+/g,' ').toLocaleLowerCase('fr');
+  const listed=(a.service_zones||[]).some(t=>t&&normalize(t)===normalize(project.town));
+  rows.push(['Intervention à '+project.town,listed?'Commune déclarée':'À confirmer avec le professionnel']);
+ }
+ return rows;
+}
+function candidateFitSummary(project,a){
+ const rows=candidateFit(project,a);
+ return rows.length?el('dl',{class:'candidate-facts'},...rows.flatMap(([label,value])=>[el('dt',{text:label}),el('dd',{text:value})])):null;
+}
 function candidateFacts(a){
   const terms=[['Métiers déclarés',(a.trades||[a.trade]).map(t=>trades[t]||t).join(' · ')||'Non affichés'],
     ['Communes d’intervention',(a.service_zones||[a.town]).join(' · ')||'Non affichées'],
@@ -1095,7 +1117,7 @@ function candidateFacts(a){
   if(a.public_details_restricted)terms.push(['Informations du profil','Certaines informations ont été masquées par précaution. Cela ne constitue pas une vérification professionnelle.']);
   return el('dl',{class:'candidate-facts'},...terms.flatMap(([t,v])=>[el('dt',{text:t}),el('dd',{text:v})]));
 }
-function renderCandidateCards(box,apps,projectId,suspended,canOpenExchange,projectTitle,reviewPending=false){
+function renderCandidateCards(box,apps,projectId,suspended,canOpenExchange,projectTitle,reviewPending=false,project=null){
   const nameOf=a=>a.linked_artisan_alias?a.professional_name+' · '+a.linked_artisan_alias:a.professional_name;
   const selectable=a=>a.status==='pending'&&!suspended&&a.eligible_for_selection!==false;
   function confirmDecision(a,decision,back){
@@ -1170,9 +1192,31 @@ function renderCandidateCards(box,apps,projectId,suspended,canOpenExchange,proje
     function showComparison(){
      const cards=el('div',{class:'candidate-comparison'},...selection.map((a,i)=>el('article',{class:'comparison-card'},
       el('h4',{text:a.professional_name}),a.linked_artisan_alias?el('p',{text:'Profil lié : '+a.linked_artisan_alias}):null,
-      candidateFacts(a),data[i]?showcaseContent(data[i],{projectId,applicationId:a.id}):null,
+      candidateFitSummary(project,a),candidateFacts(a),data[i]?showcaseContent(data[i],{projectId,applicationId:a.id}):null,
       selectable(a)?button('Choisir '+nameOf(a),()=>confirmDecision(a,'accept',showComparison),'primary'):null)));
-     showDialog('Comparer les candidatures',el('div',{},el('p',{class:'hint',text:'Comparez les métiers, les communes et les réalisations effectivement renseignées. Identités, assurances, avis et justificatifs : aucune vérification réelle disponible dans cette préproduction.'}),cards));
+     const criteria=field('Comparer par critère','comparison_criterion','select',{required:false});
+     const picker=criteria.querySelector('select');
+     const options=['Vue complète','Métiers et commune du chantier','Présentation','Réalisations déclarées','Statut de la candidature'];
+     options.forEach((text,i)=>picker.append(el('option',{value:String(i),text})));
+     const overview=el('div',{class:'candidate-comparison',hidden:true});
+     picker.addEventListener('change',()=>{
+      clear(overview);
+      const mode=Number(picker.value);
+      cards.hidden=!!mode;overview.hidden=!mode;
+      if(!mode)return;
+      selection.forEach((a,i)=>{
+       const profile=data[i];
+       let detail;
+       if(mode===1)detail=candidateFitSummary(project,a)||el('p',{text:'Informations non disponibles.'});
+       else if(mode===4)detail=el('p',{text:labels[a.status]||a.status});
+       else if(!profile||profile.unavailable)detail=el('p',{text:'Présentation indisponible.'});
+       else if(mode===2)detail=el('p',{class:'case-text',text:profile.intro||'Aucune présentation renseignée.'});
+       else detail=el('div',{},el('p',{text:'Réalisations déclarées · '+profile.works.length}),
+        ...profile.works.map(work=>el('p',{class:'case-text',text:work.title+' · '+(trades[work.trade]||work.trade||'Métier à préciser')})));
+       overview.append(el('article',{class:'comparison-card'},el('h4',{text:nameOf(a)}),detail));
+      });
+     });
+     showDialog('Comparer les candidatures',el('div',{},el('p',{class:'hint',text:'Comparez les métiers, les communes et les réalisations effectivement renseignées. Identités, assurances, avis et justificatifs : aucune vérification réelle disponible dans cette préproduction.'}),criteria,cards,overview));
     }
     showComparison();
   },'secondary');compare.disabled=true;
@@ -1208,6 +1252,7 @@ function renderCandidateCards(box,apps,projectId,suspended,canOpenExchange,proje
        badge(a.status))),
      el('p',{class:'candidate-card-skill',text:specialties}),
      el('p',{class:'candidate-card-zones',text:'Intervention : '+zones}),
+     candidateFitSummary(project,a),
      el('p',{class:'candidate-verification',text:a.verification_status==='test_authorized'?'Profil autorisé pour les tests · identité et assurances non vérifiées':'Profil non certifié · vérification réelle indisponible'}),
      el('details',{class:'candidate-more'},el('summary',{text:'Voir tous les détails déclarés'}),candidateFacts(a)));
     if(apps.length>1){const check=el('input',{type:'checkbox','aria-label':'Comparer le profil de '+a.professional_name});
