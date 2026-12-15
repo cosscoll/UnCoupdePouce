@@ -2318,8 +2318,8 @@ test('beta feedback preserves form contents after a server error',async()=>{
 test('UX release: clearly labelled 2026-12-15 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
  assert.match(html,/Accès et notifications · 15 décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-registre-20261215'));
- assert.ok(html.includes('/assets/style.css?v=ucp-registre-20261215'));
+ assert.ok(html.includes('/assets/app.js?v=ucp-equipe-20261215'));
+ assert.ok(html.includes('/assets/style.css?v=ucp-equipe-20261215'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
  }
@@ -3400,5 +3400,26 @@ test('admin can distinguish insurance alerts from pending corrections without ch
   savedButton(w,'Corrections demandées','.beta-admin-filters').click();
   assert.match(queue.querySelector('.beta-admin-profile-list').textContent,/Atelier B/);
   assert.ok(!x.calls.some(c=>c.method==='POST'));
+ }finally{x.close()}
+});
+
+test('team access keeps the panel open and clears missions on pause',async()=>{
+ let paused=false;
+ const x=await boot({'/api/session':savedProSession,'/api/enterprise':enterpriseEffectsData,
+  '/api/team':()=>({grants:[{linked_id:8,member:'Salarié',confirmed:1,version:'current',paused}],
+   assignments:[{id:13,alias:'Profil',label:'Atelier',confirmed:1,available:1,paused,jobs:paused?[]:[{title:'Salle de bain',town:'Lyon',status:'pending'}]}]}),
+  'POST /api/team/8':()=>{paused=true;return {ok:true}}
+ });
+ try{
+  await x.w.go('enterprise',{focusTeam:true});await tick();
+  const panel=x.w.document.querySelector('#team-access');
+  assert.ok(panel.open);
+  assert.match(panel.textContent,/Salle de bain/);
+  savedButton(x.w,'Suspendre la lecture','#team-access').click();
+  savedButton(x.w,'Confirmer','#dialog').click();await tick();
+  assert.deepEqual(x.calls.find(c=>c.url==='/api/team/8').body,{operation:'pause',version:'current'});
+  assert.ok(panel.open);
+  assert.doesNotMatch(panel.textContent,/Salle de bain/);
+  assert.ok(savedButton(x.w,'Rétablir la lecture','#team-access'));
  }finally{x.close()}
 });

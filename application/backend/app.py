@@ -277,6 +277,10 @@ NOTIFICATION_TYPES = {
     'password_changed': 'Votre mot de passe a été modifié. Les anciennes sessions ont été fermées.',
 
     'team_requested': 'Un compte demande à rejoindre votre équipe. Confirmez son identité dans Entreprise.',
+    'team_paused': 'Le gestionnaire a suspendu votre accès aux missions de ce profil.',
+    'team_resumed': 'Le gestionnaire a rétabli votre accès aux missions de ce profil.',
+    'team_left': 'Un salarié a quitté un profil de votre équipe.',
+    'team_cancelled': 'Un salarié a retiré sa demande d’accès.',
     'team_removed': 'Votre accès au profil lié a été retiré.',
     'team_granted': 'Vos missions sont disponibles dans Entreprise.',
     'review_published': 'Votre avis de test a été publié dans le comparatif.',
@@ -316,7 +320,7 @@ NOTICE_TOPICS = {
                  'project_intake_paused','project_intake_resumed'),
     'messages': ('new_message','linked_conversation_paused','linked_conversation_changed'),
     'support': ('support_resolved','report_resolved'),
-    'account': ('declaration_siret','declaration_insurance','declaration_both','declaration_clear','session_removed','recovery_created','recovery_revoked','password_recovered','password_changed','team_requested','team_removed','team_granted','review_published','review_rejected','profile_test_authorized','profile_review_required','profile_test_suspended',
+    'account': ('declaration_siret','declaration_insurance','declaration_both','declaration_clear','session_removed','recovery_created','recovery_revoked','password_recovered','password_changed','team_requested','team_removed','team_granted','team_paused','team_resumed','team_left','team_cancelled','review_published','review_rejected','profile_test_authorized','profile_review_required','profile_test_suspended',
                 'test_access_activated','test_access_revoked','account_suspended','account_restored',
                 'linked_profile_paused','linked_profile_resumed'),
 }
@@ -1747,6 +1751,8 @@ def install_team():
             invitation TEXT UNIQUE, expires BIGINT NOT NULL,
             member_id BIGINT REFERENCES users(id) ON DELETE CASCADE,
             confirmed INTEGER NOT NULL DEFAULT 0, version TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS team_pauses(
+            linked_id BIGINT PRIMARY KEY REFERENCES team_access(linked_id) ON DELETE CASCADE);
         CREATE INDEX IF NOT EXISTS team_access_member ON team_access(member_id);
         """)
 
@@ -1765,26 +1771,33 @@ def remove_access(c, linked_id, actor):
 class TeamCode(BaseModel):
     code: str = Field(pattern=r'^[A-Za-z0-9_-]{32}$')
 
+class TeamMembership(BaseModel):
+    version: str = Field(min_length=1,max_length=40)
+
 class TeamDecision(BaseModel):
-    operation: Literal['invite','confirm','remove']
+    operation: Literal['invite','confirm','remove','pause','resume']
     version: str = Field(default='',max_length=40)
 
 @app.get('/api/team')
 def team_status(user=Depends(require('professional'))):
     with authenticated_db(user) as c:
-        grants=c.execute("""SELECT g.linked_id,g.version,g.confirmed,g.expires,u.name AS member
+        grants=c.execute("""SELECT g.linked_id,g.version,g.confirmed,g.expires,u.name AS member,
+            EXISTS(SELECT 1 FROM team_pauses t WHERE t.linked_id=g.linked_id) AS paused
             FROM team_access g JOIN enterprise_artisans l ON l.id=g.linked_id
             JOIN enterprise_accounts e ON e.id=l.enterprise_id LEFT JOIN users u ON u.id=g.member_id
             WHERE e.owner_id=?""",(user['id'],)).fetchall()
-        assignments=c.execute("""SELECT l.id,l.alias,e.label,g.confirmed,substr(g.version,1,8) AS reference
+        assignments=c.execute("""SELECT l.id,l.alias,e.label,g.confirmed,g.version,
+            EXISTS(SELECT 1 FROM team_pauses t WHERE t.linked_id=g.linked_id) AS paused,
+            CASE WHEN u.suspended=0 AND f.approved=1 THEN 1 ELSE 0 END AS available,
+            substr(g.version,1,8) AS reference
             FROM team_access g JOIN enterprise_artisans l ON l.id=g.linked_id
             JOIN enterprise_accounts e ON e.id=l.enterprise_id
             JOIN users u ON u.id=e.owner_id JOIN profiles f ON f.user_id=e.owner_id
-            WHERE g.member_id=? AND l.is_active=1 AND u.suspended=0 AND f.approved=1""",(user['id'],)).fetchall()
+            WHERE g.member_id=? AND l.is_active=1""",(user['id'],)).fetchall()
         items=[]
         for row in assignments:
             jobs=[]
-            if row['confirmed']:
+            if row['confirmed'] and not row['paused'] and row['available']:
                 records=c.execute("""SELECT p.title,p.town,a.status FROM applications a
                     JOIN projects p ON p.id=a.project_id JOIN users r ON r.id=p.requester_id
                     JOIN enterprise_artisans l ON l.id=a.linked_profile_id
@@ -1813,10 +1826,26 @@ def team_join(body:TeamCode,user=Depends(require('professional'))):
         team_audit(c,user['id'],'team_requested',row['linked_id'])
         return {'ok':True}
 
+@app.post('/api/team/{linked_id}/leave')
+def team_leave(linked_id:int,body:TeamMembership,user=Depends(require('professional'))):
+    with authenticated_db(user,write=True) as c:
+        row=c.execute('''SELECT g.version,g.confirmed,e.owner_id FROM team_access g
+            JOIN enterprise_artisans l ON l.id=g.linked_id
+            JOIN enterprise_accounts e ON e.id=l.enterprise_id
+            WHERE g.linked_id=? AND g.member_id=?''',(linked_id,user['id'])).fetchone()
+        if not row:error(404,'Accès introuvable.')
+        if row['version']!=body.version:error(409,'Accès modifié. Actualisez les accès.')
+        c.execute('DELETE FROM team_access WHERE linked_id=? AND member_id=?',(linked_id,user['id']))
+        event='team_left' if row['confirmed'] else 'team_cancelled'
+        queue_notice(c,row['owner_id'],event,linked_id)
+        team_audit(c,user['id'],event,linked_id)
+        return {'ok':True}
+
 @app.post('/api/team/{linked_id}')
 def team_change(linked_id:int,body:TeamDecision,user=Depends(require('professional'))):
     with authenticated_db(user,write=True) as c:
-        row=c.execute("""SELECT l.is_active,f.approved,g.version,g.member_id,g.confirmed,g.expires
+        row=c.execute("""SELECT l.is_active,f.approved,g.version,g.member_id,g.confirmed,g.expires,
+            EXISTS(SELECT 1 FROM team_pauses t WHERE t.linked_id=l.id) AS paused
             FROM enterprise_artisans l JOIN enterprise_accounts e ON e.id=l.enterprise_id
             LEFT JOIN profiles f ON f.user_id=e.owner_id LEFT JOIN team_access g ON g.linked_id=l.id
             WHERE l.id=? AND e.owner_id=?""",(linked_id,user['id'])).fetchone()
@@ -1824,6 +1853,21 @@ def team_change(linked_id:int,body:TeamDecision,user=Depends(require('profession
         if (row['version'] or '')!=body.version:error(409,'Accès modifié. Actualisez la page.')
         if body.operation=='remove' and row['version']:
             remove_access(c,linked_id,user['id'])
+            return {'ok':True}
+        if body.operation in ('pause','resume'):
+            pause=body.operation=='pause'
+            if not row['confirmed'] or bool(row['paused'])==pause:
+                error(409,'Cette action n’est plus disponible.')
+            if pause:
+                c.execute('INSERT INTO team_pauses(linked_id) VALUES(?)',(linked_id,))
+                event='team_paused'
+            else:
+                if not row['approved'] or not row['is_active']:error(403,'Profil inactif ou non autorisé.')
+                c.execute('DELETE FROM team_pauses WHERE linked_id=?',(linked_id,))
+                event='team_resumed'
+            c.execute('UPDATE team_access SET version=? WHERE linked_id=?',(secrets.token_hex(12),linked_id))
+            queue_notice(c,row['member_id'],event,linked_id)
+            team_audit(c,user['id'],event,linked_id)
             return {'ok':True}
         if not row['approved'] or not row['is_active']:error(403,'Profil inactif ou non autorisé.')
         if body.operation=='invite' and not row['member_id'] and (not row['version'] or row['expires']<=int(time.time())):

@@ -82,7 +82,9 @@ async function go(v,options={}){
   const application=applicationId&&document.getElementById('application-'+applicationId);
   const returning=options.returnProjectId&&['projects','favorites'].includes(v);
   const row=returning&&document.getElementById('listed-project-'+options.returnProjectId);
-  if(options.focusDeclaration&&$('#trade-declaration')){
+  if(options.focusTeam&&$('#team-access')){
+   $('#team-access').open=true;$('#team-access summary').focus();
+  }else if(options.focusDeclaration&&$('#trade-declaration')){
    $('#trade-declaration').open=true;$('#trade-declaration summary').focus();
   }else if(row&&row.querySelector('.project-open')){
    row.querySelector('h3').after(el('span',{class:'chip violet',text:'Dernier chantier consulté'}));
@@ -2055,7 +2057,7 @@ function notificationDestination(eventType,role){
  const chat=['new_message','linked_conversation_paused','linked_conversation_changed'];
  const assistance=['support_resolved','report_resolved'];
  const professionalProfile=['declaration_siret','declaration_insurance','declaration_both','declaration_clear','profile_test_authorized','profile_review_required','profile_test_suspended','test_access_activated','test_access_revoked'];
- const enterprise=['team_requested','team_removed','team_granted','linked_profile_paused','linked_profile_resumed'];
+ const enterprise=['team_requested','team_removed','team_granted','team_paused','team_resumed','team_left','team_cancelled','linked_profile_paused','linked_profile_resumed'];
  if(role==='requester'&&requesterProjects.includes(eventType))return {view:'projects',label:'Voir mes projets'};
  if(role==='professional'&&professionalApplications.includes(eventType))return {view:'applications',label:'Voir mes candidatures'};
  if(chat.includes(eventType))return {view:'conversations',label:'Voir mes messages'};
@@ -2105,6 +2107,7 @@ function notificationShortcut(note){
  return button(label,()=>{
   if(renderEpoch!==epoch||appState.user!==actor)return;
   if(reply)openNotificationReply(note);
+  else if(note.event_type?.startsWith('team_')&&actor.role==='professional')go('enterprise',{focusTeam:true});
   else if(note.event_type?.startsWith('declaration_')&&actor.role==='professional')go('profile',{focusDeclaration:true});
   else if(projectId)projectDetail({id:projectId},review?{focusFeedback:true}:{candidateId:note.entity_id});
   else go(destination.view,{conversationId,applicationId,fromNotice:true});
@@ -2312,7 +2315,7 @@ function adminDecision(title,path,value,label='Motif de la décision',refresh=re
 async function renderModeration(n){n.append(heading('Un espace de confiance.','Signalez, examinez et agissez avec une trace de chaque décision.'));moderateReviews(n);await renderTicketList(n,true);const d=await api('/v4/admin');const reports=panel('Signalements à examiner');for(const r of d.reports.filter(x=>x.status==='open'))reports.append(el('div',{class:'item'},el('h4',{text:'Signalement #'+r.id+' · '+reportKind(r.kind)+' #'+r.target_id}),el('p',{text:r.reason}),button('Examiner le signalement',()=>reviewReport(r))));if(!d.reports.some(x=>x.status==='open'))reports.append(el('p',{text:'Aucun signalement ouvert.'}));n.append(reports);const projects=panel('Demandes publiées');for(const p of d.projects)projects.append(el('div',{class:'item line'},el('strong',{text:p.title}),p.trade==='inconnu'?button('Classer le besoin',()=>classifyProject(p)):null,button(p.hidden?'Rendre visible':'Masquer',()=>adminDecision('Modérer la demande','/v4/admin/projects/'+p.id+'/hide',!p.hidden))));n.append(projects);const users=panel('Comptes utilisateurs');for(const u of d.users.filter(x=>x.role!=='admin'))users.append(el('div',{class:'item line'},el('strong',{text:u.name}),el('span',{class:'small',text:u.role}),button(u.suspended?'Rétablir le compte':'Suspendre le compte',()=>adminDecision('Gérer le compte','/v4/admin/users/'+u.id+'/suspend',!u.suspended))));n.append(users)}
 async function renderCatalog(n){n.append(heading('Tous les savoir-faire ont leur place.','Ajoutez ou mettez à jour les métiers sans modifier le code.'));const form=el('form',{},field('Identifiant stable','id','text',{placeholder:'etude-thermique'}),field('Nom du métier','label','text',{placeholder:'Étude thermique'}),field('Grande catégorie','group','text',{placeholder:'Études et expertise'}),field('Synonymes · séparés par des virgules','synonyms','text',{required:false}),el('button',{type:'submit',class:'primary',text:'Enregistrer ce métier'}));form.addEventListener('submit',async e=>{e.preventDefault();const d=formValue(form);d.synonyms=d.synonyms.split(',').map(x=>x.trim()).filter(Boolean);d.active=true;const r=await action(()=>api('/v4/admin/catalog',{method:'PUT',body:d}),'Métier enregistré.');if(r){await loadCatalog();render()}});n.append(el('section',{class:'panel'},form));const all=(await api('/v4/admin')).taxonomy;for(const t of all)n.append(el('div',{class:'item line'},el('strong',{text:t.label}),el('span',{class:'small muted',text:t.group_name+' · '+t.id}),button(t.active?'Désactiver':'Réactiver',async()=>{const r=await action(()=>api('/v4/admin/catalog',{method:'PUT',body:{id:t.id,label:t.label,group:t.group_name,synonyms:JSON.parse(t.synonyms),active:!t.active}}));if(r){await loadCatalog();render()}})))}
 
-function teamPanel(target,data,team){
+function teamPanel(target,data,team,refresh){
  const box=panel('Mes missions en équipe','Un gestionnaire peut vous confier la consultation des missions d’un profil. Vous gardez votre compte personnel. Les messages, candidatures à envoyer et paiements restent sous son contrôle.');
  const join=el('form',{},field('Code d’invitation','code','text',{minlength:32,maxlength:32}),
   el('button',{class:'primary',type:'submit',text:'Demander l’accès'}));
@@ -2320,38 +2323,85 @@ function teamPanel(target,data,team){
  join.addEventListener('submit',async e=>{
   e.preventDefault();
   const result=await action(()=>api('/team/join',{method:'POST',body:formValue(join)}),'Accès demandé.');
-  if(result&&join.isConnected)await render();
+  if(result&&join.isConnected){join.reset();await refresh()}
  });
- box.append(join,button('Actualiser les accès',()=>render(),'link'));
+ box.append(join,button('Actualiser les accès',refresh,'link'));
  for(const item of team.assignments){
   const block=el('article',{class:'item'},el('h4',{text:item.label+' · '+item.alias}));
-  if(!item.confirmed)block.append(el('p',{text:'En attente. Communiquez cette référence au gestionnaire pour confirmer votre demande : '+item.reference}));
+  if(!item.available)block.append(el('p',{text:'Entreprise temporairement indisponible.'}));
+  else if(!item.confirmed)block.append(el('p',{text:'En attente de validation. Communiquez cette référence au gestionnaire : '+item.reference}));
+  else if(item.paused)block.append(el('p',{class:'hint',text:'Accès suspendu par le gestionnaire. Vos missions sont masquées.'}));
   else if(!item.jobs.length)block.append(el('p',{text:'Aucune mission en cours.'}));
-  else for(const job of item.jobs)block.append(el('p',{class:'case-text',text:job.title+' · '+job.town+' · '+(labels[job.status]||job.status)}));
+  else {
+   const list=el('div',{'aria-live':'polite'});
+   const filter=el('select',{'aria-label':'Missions de '+item.alias},
+    el('option',{value:'all',text:'Toutes les missions ('+item.jobs.length+')'}),
+    ...['accepted','pending'].map(status=>el('option',{value:status,text:(status==='accepted'?'Retenues':'En attente')+' ('+item.jobs.filter(j=>j.status===status).length+')'})));
+   function display(){
+    clear(list);
+    for(const job of item.jobs){
+     if(filter.value&&filter.value!=='all'&&job.status!==filter.value)continue;
+     list.append(el('p',{class:'case-text',text:job.title+' · '+job.town+' · '+(labels[job.status]||job.status)}));
+    }
+    if(!list.children.length)list.append(el('p',{text:'Aucune mission pour ce filtre.'}));
+   }
+   filter.addEventListener('change',display);display();block.append(filter,list);
+  }
+  const leave=item.confirmed?'Quitter ce profil':'Retirer ma demande';
+  block.append(button(leave,()=>ask(leave+' ?',item.label+' · '+item.alias+'. Votre compte personnel est conservé. Une nouvelle invitation sera nécessaire pour revenir.',
+   ()=>api('/team/'+item.id+'/leave',{method:'POST',body:{version:item.version}}),'Accès retiré.',refresh),'link'));
   box.append(block);
  }
  target.append(box);
  if(!data.members?.length)return;
  const manage=panel('Accès de mon équipe','Un compte en lecture seule par profil actif. Vérifiez la référence avec votre salarié avant de confirmer. La révocation retire ses accès à ce profil sans supprimer son compte personnel.');
- for(const x of data.members){
-  const g=team.grants.find(r=>r.linked_id===x.id);
-  const line=el('div',{class:'item'},el('h4',{text:x.alias}));
+ const grants=new Map(team.grants.map(g=>[g.linked_id,g]));
+ const states=[['active','En lecture'],['requested','À vérifier'],['paused','En pause'],['invited','Invitations en cours'],['expired','Expirées'],['free','Sans accès']];
+ const rows=data.members.map(x=>{
+  const g=grants.get(x.id);
+  const state=!g?'free':g.expired?'expired':!g.member?'invited':!g.confirmed?'requested':g.paused?'paused':'active';
+  return {x,g,state};
+ });
+ const tabs=el('div',{class:'team-filters',role:'group','aria-label':'Filtrer les profils'});
+ const cards=el('div');
+ for(const [key,title] of [['all','Tous'],...states]){
+  const count=rows.filter(r=>key==='all'||r.state===key).length;
+  if(!count)continue;
+  const tab=button(title+' ('+count+')',()=>{
+   for(const b of tabs.children)b.setAttribute('aria-pressed',String(b===tab));
+   for(const card of cards.children)card.hidden=key!=='all'&&card.dataset.state!==key;
+  });
+  tab.setAttribute('aria-pressed',String(key==='all'));tabs.append(tab);
+ }
+ manage.append(tabs,cards);
+ for(const {x,g,state} of rows){
+  const line=el('article',{class:'item','data-state':state},el('h4',{text:x.alias}));
   const change=operation=>api('/team/'+x.id,{method:'POST',body:{operation,version:g?.version||''}});
   if(g?.member){
-   line.append(el('p',{text:g.member+(g.confirmed?' · Lecture seule':' · Référence à vérifier : '+g.version.slice(0,8))}));
-   if(!g.confirmed)line.append(button('Accorder la lecture',()=>ask('Autoriser '+g.member+' ?','Confirmez uniquement si la référence '+g.version.slice(0,8)+' correspond à celle de votre salarié.',()=>change('confirm'),'Accès accordé.',()=>render())));
-  }else if(g&&!g.expired)line.append(el('p',{text:'Invitation en cours. Si vous avez perdu le code, annulez cette invitation.'}));
-  else if(x.is_active)line.append(button('Créer une invitation',async()=>{
-   const result=await action(()=>change('invite'));
-   if(!result||!line.isConnected)return;
-   const code=el('input',{readonly:'',value:result.code,'aria-label':'Code à transmettre',onFocus:e=>e.target.select()});
-   showDialog('Invitation pour '+x.alias,el('div',{},el('p',{text:'Copiez ce code maintenant. Valable 24 h et utilisable une fois dans Mon entreprise, il ne sera plus affiché après fermeture.'}),code));
-   $('#dialog').addEventListener('close',()=>{code.value='';code.remove()},{once:true});
-   line.replaceChildren(el('strong',{text:x.alias}),button('Actualiser les accès',()=>render()));
-  }));
-  else line.append(el('p',{text:'Profil inactif'}));
-  if(g)line.append(button(g.confirmed?'Révoquer l’accès':'Annuler l’invitation',()=>ask('Retirer cet accès ?','La référence et le code ne seront plus utilisables.',()=>change('remove'),'Accès retiré.',()=>render()),'link'));
-  manage.append(line);
+   line.append(el('p',{text:g.member+(g.paused?' · Accès en pause':g.confirmed?' · Lecture seule':' · Référence à vérifier : '+g.version.slice(0,8))}));
+   if(!g.confirmed)line.append(button('Accorder la lecture',()=>ask('Autoriser '+g.member+' ?','Confirmez uniquement si la référence '+g.version.slice(0,8)+' correspond à celle de votre salarié.',()=>change('confirm'),'Accès accordé.',refresh)));
+   else {
+    const title=g.paused?'Rétablir la lecture':'Suspendre la lecture';
+    line.append(button(title,()=>ask(title+' pour '+g.member+' ?',x.alias+' · '+(g.paused?'Les missions en cours redeviendront visibles.':'Les missions seront masquées. Le profil reste actif et la facturation simulée ne change pas.'),()=>change(g.paused?'resume':'pause'),g.paused?'Lecture rétablie.':'Lecture suspendue.',refresh)));
+   }
+  }else if(g&&!g.expired)line.append(el('p',{text:'Invitation valable jusqu’au '+new Date(g.expires*1000).toLocaleString('fr-FR')+'. Code perdu ? Annulez puis recréez l’invitation.'}));
+  else if(x.is_active){
+   if(g?.expired)line.append(el('p',{text:'Invitation expirée.'}));
+   line.append(button(g?.expired?'Renouveler l’invitation':'Créer une invitation',async()=>{
+    const result=await action(()=>change('invite'));
+    if(!result||!line.isConnected)return;
+    const code=el('input',{readonly:'',value:result.code,'aria-label':'Code à transmettre',onFocus:e=>e.target.select()});
+    const feedback=el('p',{role:'status'});
+    const copy=button('Copier le code',async()=>{
+     try{await navigator.clipboard.writeText(code.value);feedback.textContent='Code copié.'}
+     catch{code.focus();code.select();feedback.textContent='Code sélectionné. Utilisez la commande Copier de votre appareil.'}
+    });
+    showDialog('Invitation pour '+x.alias,el('div',{},el('p',{text:'Copiez ce code maintenant. Il est valable 24 h et utilisable une fois dans Mon entreprise. Il ne sera plus affiché après fermeture.'}),code,copy,feedback));
+    $('#dialog').addEventListener('close',()=>{code.value='';code.remove();if(line.isConnected)refresh()},{once:true});
+   }));
+  }else line.append(el('p',{text:'Profil inactif'}));
+  if(g)line.append(button(g.confirmed?'Révoquer l’accès':g.member?'Refuser la demande':'Annuler l’invitation',()=>ask('Retirer cet accès ?','La référence et le code ne seront plus utilisables.',()=>change('remove'),'Accès retiré.',refresh),'link'));
+  cards.append(line);
  }
  target.append(manage);
 }
@@ -2509,16 +2559,35 @@ function moderateReviews(n){
 }
 
 
+document.addEventListener('visibilitychange',()=>{
+ const access=$('#team-access');
+ if(access?.open)access.refreshTeam();
+});
 async function renderEnterprise(target){
   const data=await api('/enterprise');
-  const access=el('details',{class:'panel'},el('summary',{text:'Accès salariés et missions partagées'}));
+  const access=el('details',{id:'team-access',class:'panel'},el('summary',{text:'Accès salariés et missions partagées'}));
   const content=el('div');access.append(content);target.append(access);
-  access.addEventListener('toggle',async()=>{
-   if(!access.open)return;
+  let request=0, draftCode='';
+  async function refresh(){
+   const token=++request;
+   const input=content.querySelector('input[name="code"]');
+   if(input)draftCode=input.value;
+   if(!access.open)draftCode='';
    clear(content);
-   const team=await action(()=>api('/team'));
-   if(team&&access.isConnected&&access.open)teamPanel(content,data,team);
-  });
+   if(!access.isConnected||!access.open||document.visibilityState==='hidden')return;
+   content.append(el('p',{role:'status',text:'Vérification des accès…'}));
+   try{
+    const team=await api('/team');
+    if(token!==request||!access.isConnected||!access.open||document.visibilityState==='hidden')return;
+    teamPanel(clear(content),data,team,refresh);
+    content.querySelector('input[name="code"]').value=draftCode;
+   }catch(err){
+    if(token!==request||!access.isConnected||err.stale)return;
+    clear(content).append(el('p',{role:'alert',text:'Impossible de vérifier les accès.'}),button('Réessayer',refresh));
+   }
+  }
+  access.addEventListener('toggle',refresh);
+  access.refreshTeam=refresh;
   const overview=panel('Entreprise multi-artisans fictive','Un gestionnaire pilote les candidatures. Les salariés invités consultent leurs missions avec leur compte professionnel. Facturation simulée.');
   if(!data.enterprise){
     const f=el('form');f.append(field('Nom fictif de l’entreprise','label','text',{minlength:3,placeholder:'Atelier UCP Test'}),

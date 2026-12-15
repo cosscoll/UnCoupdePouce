@@ -637,3 +637,10 @@ body[data-space=professional] .home-priority .eyebrow{color:#a04608}
 .registry-panel button,.registry-admin button{white-space:normal;max-width:100%;min-height:44px}
 .registry-panel summary:focus-visible,.registry-admin summary:focus-visible,.registry-result:focus{outline:3px solid var(--violet);outline-offset:3px}
 @media(max-width:540px){.registry-panel button,.registry-admin button,.registry-reminder button{width:100%;margin-right:0}.registry-panel input,.registry-admin select{width:100%;min-width:0;box-sizing:border-box;font-size:16px}}
+
+#team-access .team-filters {display:flex;flex-wrap:wrap;gap:.45rem;margin:1rem 0}
+#team-access .team-filters button {margin:0;min-height:44px;font-size:.88rem}
+#team-access .team-filters button[aria-pressed="true"] {background:#143d38;color:white;border-color:#143d38}
+#team-access article[hidden] {display:none}
+#team-access article {overflow-wrap:anywhere}
+#team-access select {max-width:100%}
