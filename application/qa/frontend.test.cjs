@@ -3266,3 +3266,26 @@ test('searching the current conversation ignores late results and retries the sa
   assert.equal(d.activeElement.value,'');
  }finally{x.close()}
 });
+
+test('professional favorites filter authorized data only and preserve a zero budget',async()=>{
+ const items=[
+  {available:true,project:{...favoriteProject,title:'Réfection',town:'Saint-Orens',budget_min:0}},
+  {available:true,project:{...favoriteProject,id:29,timing:'urgent',own_application:{id:5,status:'pending'}}},
+  {available:false,project_id:30,project:{title:'Masqué'}}];
+ const x=await boot({'/api/session':savedProSession,'/api/project-favorites':{items,limit:50}});
+ try{
+  await x.w.go('favorites');
+  const d=x.w.document,mode=d.querySelector('[name=favorite_filter]');
+  const visible=()=>Array.from(d.querySelectorAll('#view .project-row:not([hidden])'),r=>r.id);
+  for(const [key,id] of Object.entries({new:28,budget:28,urgent:29,applied:29,unavailable:30})){
+   mode.value=key;mode.dispatchEvent(new x.w.Event('change'));
+   assert.deepEqual(visible(),['listed-project-'+id]);
+  }
+  input(x.w,'[name=favorite_query]','masque');
+  assert.deepEqual(visible(),[]);
+  savedButton(x.w,'Effacer les filtres','#view').click();
+  input(x.w,'[name=favorite_query]','saint orens refection');
+  assert.deepEqual(visible(),['listed-project-28']);
+  assert.doesNotMatch(d.querySelector('.project-list').textContent,/Masqué/);
+ }finally{x.close()}
+});
