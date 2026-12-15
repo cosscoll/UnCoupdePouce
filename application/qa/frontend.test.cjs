@@ -1012,9 +1012,7 @@ test('application tracking distinguishes closed projects and filters without sug
 // Adversarial audit: delayed responses and changing interface permissions.
 test('account password form confirms the new password and signs out after success',async()=>{
  const x=await boot({
-  '/api/account/export':{user:{name:'Camille',email:'camille-personnel@ucp.test',role:'requester'},own_projects:[],own_applications:[],own_messages:[]},
-  '/api/account/sessions':{active_sessions:2,password_change_available:true},
-  '/api/account/activity':{items:[]},
+  '/api/account/overview':{user:{name:'Camille',email:'camille-personnel@ucp.test',role:'requester'},counts:{projects:0,applications:0,messages:0},sessions:{active_sessions:2,password_change_available:true},activity:[]},
   'POST /api/account/password':{ok:true},
  },null,'http://localhost:8765/particulier#personal-data');
  try{
@@ -1355,7 +1353,7 @@ test('an older unread filter response cannot replace a newer all-notifications r
 
 test('marking all notifications read preserves the unread filter and refreshes its actual empty state',async()=>{
  let done=false;const note={id:9,message:'À lire',created_at:'2026-10-28',read_at:null};
- const x=await boot({'/api/notifications':{unread:1,items:[note],next_before_id:null},'/api/notifications?unread_only=true':()=>({unread:done?0:1,items:done?[]:[note],next_before_id:null}),'POST /api/notifications/read-all':()=>{done=true;return {ok:true,count:1,unread:0}}});try{
+ const x=await boot({'/api/notifications':{unread:1,items:[note],next_before_id:null},'/api/notifications?unread_only=true':()=>({unread:done?0:1,items:done?[]:[note],next_before_id:null}),'POST /api/notifications/read-all?through_id=9':()=>{done=true;return {ok:true,count:1,unread:0}}});try{
   await x.w.go('notifications');const filter=x.w.document.querySelector('[name=notification_filter]');filter.value='unread';filter.dispatchEvent(new x.w.Event('change'));await tick();
   const mark=[...x.w.document.querySelectorAll('#view button')].find(b=>b.textContent==='Tout marquer comme lu');mark.click();await tick();await tick();
   assert.equal(filter.value,'unread');assert.equal(mark.disabled,true);assert.equal(x.w.document.querySelectorAll('#view article').length,0);assert.match(x.w.document.querySelector('#view').textContent,/0 notification\(s\) non lue/);
@@ -2001,9 +1999,7 @@ test('Yahya displays Assistant IA below its name in launcher and chat header',as
 test('header is minimal and account actions appear only in Mon compte for all roles',async()=>{
  for(const role of ['requester','professional','admin']){
   const x=await boot({'/api/session':{id:role==='requester'?1:role==='professional'?2:3,name:'Compte test',role,csrf:'csrf-test'},
-    '/api/account/export':{user:{name:'Compte test',email:'compte@ucp.test',role},own_projects:[],own_applications:[],own_messages:[]},
-    '/api/account/sessions':{active_sessions:1,password_change_available:false},
-    '/api/account/activity':{items:[]}});
+    '/api/account/overview':{user:{name:'Compte test',email:'compte@ucp.test',role},counts:{projects:0,applications:0,messages:0},sessions:{active_sessions:1,password_change_available:false},activity:[]}});
   try{
    const header=x.w.document.querySelector('header.header');
    assert.equal(header.querySelectorAll('button').length,0,'no installation, logout or Yahya header buttons');
@@ -2104,9 +2100,7 @@ test('UX audit: browser history returns to the prior permitted page',async()=>{
  }finally{x.close()}
 });
 test('UX audit: account screen keeps install and logout after personal information and hides history by default',async()=>{
- const x=await boot({'/api/account/export':{user:{name:'Camille',email:'camille@ucp.test',role:'requester'},own_projects:[],own_applications:[],own_messages:[]},
-  '/api/account/sessions':{active_sessions:1,password_change_available:false},
-  '/api/account/activity':{items:[]}});
+ const x=await boot({'/api/account/overview':{user:{name:'Camille',email:'camille@ucp.test',role:'requester'},counts:{projects:0,applications:0,messages:0},sessions:{active_sessions:1,password_change_available:false},activity:[]}});
  try{
   await x.w.go('personal-data');
   const d=x.w.document;
@@ -2321,10 +2315,10 @@ test('beta feedback preserves form contents after a server error',async()=>{
  }finally{x.close()}
 });
 
-test('UX release: clearly labelled 2026-12-02 version and versioned static assets are present',async()=>{
+test('UX release: clearly labelled 2026-12-15 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
- assert.match(html,/Suivi des chantiers sélectionnés · 2 décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-recherche-messages-20261204'));
+ assert.match(html,/Accès et notifications · 15 décembre 2026/);
+ assert.ok(html.includes('/assets/app.js?v=ucp-acces-20261215'));
  assert.ok(html.includes('/assets/style.css?v=ucp-notifications-20261201'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
@@ -2345,7 +2339,7 @@ test('UX release: clearly labelled 2026-12-02 version and versioned static asset
   assert.match(x.w.document.querySelector('#dialog').textContent,/toucher extérieur/);
   assert.match(x.w.document.querySelector('#dialog').textContent,/681 à 960 pixels/);
   assert.match(x.w.document.querySelector('#dialog').textContent,/Bêta privée : un guide de parcours/);
-  assert.match(x.w.document.querySelector('#dialog').textContent,/2026\.12\.02/);
+  assert.match(x.w.document.querySelector('#dialog').textContent,/2026\.12\.15/);
  }finally{x.close()}
 });
 
@@ -3287,5 +3281,85 @@ test('professional favorites filter authorized data only and preserve a zero bud
   input(x.w,'[name=favorite_query]','saint orens refection');
   assert.deepEqual(visible(),['listed-project-28']);
   assert.doesNotMatch(d.querySelector('.project-list').textContent,/Masqué/);
+ }finally{x.close()}
+});
+
+test('account overview avoids the bulk export and erases the one-time value on close',async()=>{
+ const x=await boot({
+  '/api/account/overview':{user:{name:'Test',email:'test@account.example',role:'requester'},
+   counts:{projects:4,applications:0,messages:2},sessions:{active_sessions:1,recovery_available:true,password_change_available:true},activity:[]},
+  'POST /api/account/recovery':{ok:true,code:'temporary-fixture-code-only',expires:1900000000}
+ });
+ try{
+  const w=x.w,d=w.document;
+  await w.go('personal-data');
+  assert.match(d.querySelector('#view').textContent,/Projets personnels : 4/);
+  assert.ok(!x.calls.some(c=>c.url==='/api/account/export'));
+  savedButton(w,'Créer un code de secours','#view').click();
+  input(w,'#dialog input','fictitious-test-password');
+  submit(w,'#dialog form');await tick();
+  const code=d.querySelector('#dialog input[readonly]');
+  assert.equal(code.value,'temporary-fixture-code-only');
+  d.querySelector('#dialog').close();
+  assert.equal(code.value,'');
+  assert.ok(!d.querySelector('#dialog input[readonly]'));
+  assert.ok(savedButton(w,'Révoquer le code','#view'));
+ }finally{x.close()}
+});
+
+test('recovery requires matching passwords and sends only the code and replacement',async()=>{
+ const x=await boot({'/api/session':{status:401,data:{detail:'Session fermée'}},'POST /api/v4/account/reset':{ok:true}});
+ try{
+  const w=x.w,d=w.document;
+  d.querySelector('#reset-open').click();
+  const [code,next,confirm]=d.querySelectorAll('#dialog input');
+  code.value='  test-only-token-123456789  ';next.value='new-test-password';confirm.value='other-test-password';
+  submit(w,'#dialog form');await tick();
+  assert.ok(!x.calls.some(c=>c.url==='/api/v4/account/reset'));
+  confirm.value=next.value;submit(w,'#dialog form');await tick();
+  const sent=x.calls.filter(c=>c.url==='/api/v4/account/reset');
+  assert.equal(sent.length,1);
+  assert.deepEqual(sent[0].body,{token:'test-only-token-123456789',password:'new-test-password'});
+  assert.equal(d.querySelector('#dialog').open,false);
+  assert.equal(code.value,'');assert.equal(next.value,'');
+ }finally{x.close()}
+});
+
+test('notification defaults apply on entry and change only when saved',async()=>{
+ const x=await boot({
+  '/api/session':{id:1,name:'Test',role:'requester',csrf:'test',notification_view:{topic:'messages',unread_only:true}},
+  '/api/notifications?unread_only=true&topic=messages':{unread:2,topic_unread:0,items:[]},
+  '/api/notifications?unread_only=true&topic=account':{unread:2,topic_unread:0,items:[]},
+  'PUT /api/account/notification-view':({body})=>body
+ });
+ try{
+  const w=x.w,d=w.document;
+  await w.go('notifications');
+  const select=d.querySelector('[name=notification_topic]');
+  assert.equal(select.value,'messages');
+  assert.equal(d.querySelector('[name=notification_filter]').value,'unread');
+  select.value='account';select.dispatchEvent(new w.Event('change'));await tick();
+  assert.ok(!x.calls.some(c=>c.method==='PUT'));
+  savedButton(w,'Mémoriser cette vue','#view').click();await tick();
+  assert.deepEqual(x.calls.find(c=>c.method==='PUT').body,{topic:'account',unread_only:true});
+ }finally{x.close()}
+});
+
+test('session management offers only remote sessions and asks before revoking one',async()=>{
+ const devices=[{current:true,family:'Mac',expires:1900000000},{current:false,family:'Android',expires:1900000050,reference:'a'.repeat(32)}];
+ const url='/api/account/sessions/'+devices[1].reference+'/revoke';
+ const x=await boot({
+  '/api/account/overview':{user:{name:'Test',email:'test@account.example',role:'professional'},counts:{projects:0,applications:0,messages:0},sessions:{active_sessions:2,devices},activity:[]},
+  ['POST '+url]:{ok:true}
+ });
+ try{
+  const w=x.w,d=w.document;
+  await w.go('personal-data');
+  const actions=[...d.querySelectorAll('#view button')].filter(b=>b.textContent==='Déconnecter cette session');
+  assert.equal(actions.length,1);actions[0].click();
+  assert.match(d.querySelector('#dialog').textContent,/Android/);
+  assert.ok(!x.calls.some(c=>c.url===url));
+  savedButton(w,'Confirmer','#dialog').click();await tick();
+  assert.equal(x.calls.filter(c=>c.url===url).length,1);
  }finally{x.close()}
 });

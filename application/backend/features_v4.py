@@ -1,8 +1,9 @@
 """Additive v4 features for the isolated UCP laboratory. No external services."""
 import base64, binascii, hashlib, io, json, re, secrets, sqlite3, time, unicodedata
 from typing import Annotated
-from fastapi import Depends, Response, Query, Header
-from pydantic import BaseModel, Field, field_validator
+from starlette.concurrency import run_in_threadpool
+from fastapi import Request, Depends, Response, Query, Header
+from pydantic import SecretStr, BaseModel, Field, field_validator
 from PIL import Image, ImageOps, UnidentifiedImageError
 from project_dimensions import MeasuredBudget
 
@@ -41,8 +42,8 @@ class Trade(BaseModel):
     synonyms: list[str] = Field(default_factory=list,max_length=15)
     active: bool = True
 class Reset(BaseModel):
-    token: str = Field(min_length=20,max_length=128)
-    password: str = Field(min_length=12,max_length=128)
+    token: SecretStr = Field(min_length=20,max_length=128)
+    password: SecretStr = Field(min_length=12,max_length=128)
 class Classification(BaseModel):
     trades: list[str] = Field(min_length=1,max_length=12)
     reason: str = Field(min_length=10,max_length=500)
@@ -379,12 +380,34 @@ def install(m):
         m.TRADES.add(body.id)
         return {'ok':True}
 
-    @app.post('/api/v4/account/reset')
-    def reset(body:Reset):
+    def reset_with_code(body):
+        token=m.hash_token(body.token.get_secret_value().strip())
+        lookup="""SELECT u.id,u.email,u.role,u.pw_hash,u.pw_salt FROM resets r
+            JOIN users u ON u.id=r.user_id WHERE r.token_hash=? AND r.expires>? AND u.suspended=0"""
+        invalid='Code incorrect, expiré ou déjà utilisé.'
         with connect() as c:
-            c.execute('BEGIN IMMEDIATE');r=c.execute('SELECT * FROM resets WHERE token_hash=?',(m.hash_token(body.token),)).fetchone()
-            if not r or r['expires']<=time.time():error(400,'Lien invalide ou expiré')
-            salt=secrets.token_hex(16)
-            c.execute('UPDATE users SET pw_salt=?,pw_hash=? WHERE id=?',(salt,m.pw(body.password,salt),r['user_id']))
-            c.execute('DELETE FROM resets WHERE user_id=?',(r['user_id'],));c.execute('DELETE FROM sessions WHERE user_id=?',(r['user_id'],));c.execute('COMMIT')
+            row=c.execute(lookup,(token,int(time.time()))).fetchone()
+        if not row or not m.recovery_allowed(row):error(400,invalid)
+        password=body.password.get_secret_value()
+        if m.hmac.compare_digest(m.pw(password,row['pw_salt']),row['pw_hash']):
+            error(422,'Choisissez un mot de passe différent du précédent.')
+        salt=secrets.token_hex(16)
+        digest=m.pw(password,salt)
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            # Only the first redemption may commit. A rotation or suspension
+            # during the slow password calculation must take precedence.
+            current=c.execute(lookup,(token,int(time.time()))).fetchone()
+            if not current or dict(current)!=dict(row):error(400,invalid)
+            m.replace_credentials(c,row['id'],row['email'],salt,digest,'password_recovered')
+            c.execute('COMMIT')
         return {'ok':True}
+
+    @app.post('/api/v4/account/reset')
+    async def reset(request:Request,response:Response):
+        try:body=Reset.model_validate(await request.json())
+        except (ValueError,TypeError):
+            error(422,'Vérifiez votre code et choisissez un mot de passe de 12 à 128 caractères.')
+        result=await run_in_threadpool(reset_with_code,body)
+        response.delete_cookie('ucp_lab_sid',path='/',httponly=True,secure=m.HOSTING.staging,samesite='strict')
+        return result

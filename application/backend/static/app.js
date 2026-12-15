@@ -2011,7 +2011,7 @@ function reviewReport(report){
 }
 // Message notices can open a thread only if it appears in the account’s conversation list.
 function notificationDestination(eventType,role){
- const requesterProjects=['new_application','application_withdrawn'];
+ const requesterProjects=['new_application','application_withdrawn','review_published','review_rejected'];
  const professionalApplications=['application_accepted','application_rejected','project_closed','project_cancelled','project_suspended','project_resumed','project_updated','project_intake_paused','project_intake_resumed'];
  const chat=['new_message','linked_conversation_paused','linked_conversation_changed'];
  const assistance=['support_resolved','report_resolved'];
@@ -2023,7 +2023,7 @@ function notificationDestination(eventType,role){
  if(assistance.includes(eventType))return {view:'support',label:'Ouvrir l’assistance'};
  if(role==='professional'&&professionalProfile.includes(eventType))return {view:'profile',label:'Voir mon profil'};
  if(role==='professional'&&enterprise.includes(eventType))return {view:'enterprise',label:'Voir mon entreprise'};
- if(['account_suspended','account_restored'].includes(eventType))return {view:'personal-data',label:'Voir mon compte'};
+ if(['session_removed','account_suspended','account_restored','recovery_created','recovery_revoked','password_recovered','password_changed'].includes(eventType))return {view:'personal-data',label:'Voir mon compte'};
  return null;
 }
 function openNotificationReply(note){
@@ -2061,11 +2061,12 @@ function notificationShortcut(note){
  const projectId=destination.view==='projects'?positiveId(note.target_project_id):null;
  const applicationId=destination.view==='applications'?positiveId(note.target_application_id):null;
  const reply=destination.view==='support'&&positiveId(note.id);
- const label=reply?'Lire la réponse':projectId?'Voir la candidature du projet':applicationId?'Voir cette candidature':conversationId?'Ouvrir la conversation':destination.label;
+ const review=projectId&&['review_published','review_rejected'].includes(note.event_type);
+ const label=review?'Voir mon avis':reply?'Lire la réponse':projectId?'Voir la candidature du projet':applicationId?'Voir cette candidature':conversationId?'Ouvrir la conversation':destination.label;
  return button(label,()=>{
   if(renderEpoch!==epoch||appState.user!==actor)return;
   if(reply)openNotificationReply(note);
-  else if(projectId)projectDetail({id:projectId},{candidateId:note.entity_id});
+  else if(projectId)projectDetail({id:projectId},review?{focusFeedback:true}:{candidateId:note.entity_id});
   else go(destination.view,{conversationId,applicationId,fromNotice:true});
  },'outline');
 }
@@ -2076,16 +2077,33 @@ async function renderNotifications(n){
  const filter=field('Afficher les notifications','notification_filter','select',{required:false,options:{all:'Toutes',unread:'Non lues'}}),select=filter.querySelector('select');
  const topics={all:'Tous les sujets',projects:'Chantiers et candidatures',messages:'Messagerie',support:'Assistance',account:'Compte et accès'};
  const topicField=field('Sujet','notification_topic','select',{required:false,options:topics}),topic=topicField.querySelector('select');
+ const initial=actor.notification_view;
+ if(initial&&Object.hasOwn(topics,initial.topic))topic.value=initial.topic;
+ if(initial?.unread_only)select.value='unread';
+ const savedInfo=el('p',{class:'small muted',role:'status'});
+ function describeView(){
+  const view=actor.notification_view;
+  savedInfo.textContent='À l’ouverture · '+(topics[view?.topic]||topics.all)+' · '+(view?.unread_only?'Non lues':'Toutes');
+ }
+ describeView();
+ const remember=button('Mémoriser cette vue',async()=>{
+  if(acting||remember.disabled||!valid())return;
+  const body={topic:topic.value,unread_only:select.value==='unread'};
+  const view=await action(()=>api('/account/notification-view',{method:'PUT',body}),'Vue enregistrée pour votre compte.');
+  if(!view||appState.user!==actor)return;
+  actor.notification_view=view;
+  if(valid())describeView();
+ },'link');
  const applied=el('p',{class:'hint'}),status=el('p',{class:'hint',role:'status',hidden:true}),list=el('div'),more=el('div');
  let cursor=null,requestEpoch=0,appliedFilter='all',appliedTopic='all',firstId=null,readers=new Map();
- const markAll=button('Tout marquer comme lu',async()=>{if(markAll.disabled||topic.value!==appliedTopic)return;
-  const suffix=appliedTopic==='all'?'':'?topic='+appliedTopic+'&through_id='+firstId;
+ const markAll=button('Tout marquer comme lu',async()=>{if(markAll.disabled||!firstId||topic.value!==appliedTopic||select.value!==appliedFilter)return;
+  const suffix=(appliedTopic==='all'?'?':'?topic='+appliedTopic+'&')+'through_id='+firstId;
   const result=await action(()=>api('/notifications/read-all'+suffix,{method:'POST'}));if(result&&valid())await load(true)});markAll.disabled=true;
- n.append(count,el('div',{class:'row'},filter,topicField,button('Actualiser',()=>load(true)),markAll),applied,status,list,more);
+ n.append(count,el('div',{class:'row'},filter,topicField,button('Actualiser',()=>load(true)),markAll),el('div',{class:'row'},savedInfo,remember),applied,status,list,more);
  function counter(value,scoped){
   const filtered=appliedTopic!=='all';
   count.textContent=value+' notification(s) non lue(s) au total'+(filtered?' · '+scoped+' pour ce sujet':'');
-  markAll.disabled=value===0||(filtered&&(!firstId||!scoped));
+  markAll.disabled=value===0||!firstId||(filtered&&!scoped);
  }
  function empty(){if(!readers.size&&!list.querySelector('.notification-empty'))list.append(el('p',{class:'notification-empty muted',text:'Aucune notification dans cette page.'}))}
  function add(note){
@@ -2109,7 +2127,7 @@ async function renderNotifications(n){
   if(!valid())return false;
   if(!reset&&!cursor)return false;
   if(!reset&&(select.value!==appliedFilter||topic.value!==appliedTopic))return load(true);
-  const token=++requestEpoch,choice=select.value,subject=topic.value;markAll.disabled=true;
+  const token=++requestEpoch,choice=select.value,subject=topic.value;markAll.disabled=true;remember.disabled=true;
   const query=new URLSearchParams();if(choice==='unread')query.set('unread_only','true');if(subject!=='all')query.set('topic',subject);if(!reset)query.set('before_id',cursor);
   status.hidden=false;status.textContent='Chargement des notifications…';clear(more);
   try{
@@ -2120,7 +2138,7 @@ async function renderNotifications(n){
    markAll.textContent=subject==='all'?'Tout marquer comme lu':'Marquer comme lu · '+topics[subject];
    applied.textContent=choice==='unread'?'Affichage : notifications non lues.':'Affichage : toutes les notifications.';
    if(subject!=='all')applied.textContent+=' Sujet : '+topics[subject]+'.';
-   counter(data.unread,data.topic_unread);for(const note of data.items)add(note);cursor=data.next_before_id||null;empty();status.hidden=true;
+   remember.disabled=false;counter(data.unread,data.topic_unread);for(const note of data.items)add(note);cursor=data.next_before_id||null;empty();status.hidden=true;
    if(cursor)more.append(button('Voir les notifications plus anciennes',()=>load(false)));
    return {ok:true};
   }catch(e){
@@ -2282,6 +2300,7 @@ function teamPanel(target,data,team){
    if(!result||!line.isConnected)return;
    const code=el('input',{readonly:'',value:result.code,'aria-label':'Code à transmettre',onFocus:e=>e.target.select()});
    showDialog('Invitation pour '+x.alias,el('div',{},el('p',{text:'Copiez ce code maintenant. Valable 24 h et utilisable une fois dans Mon entreprise, il ne sera plus affiché après fermeture.'}),code));
+   $('#dialog').addEventListener('close',()=>{code.value='';code.remove()},{once:true});
    line.replaceChildren(el('strong',{text:x.alias}),button('Actualiser les accès',()=>render()));
   }));
   else line.append(el('p',{text:'Profil inactif'}));
@@ -2429,8 +2448,101 @@ async function renderEnterprise(target){
   target.append(profiles);
 }
 
+function recoveryPanel(sessions){
+ const box=panel('Code de secours','Préparez un code avant d’oublier votre mot de passe. Il fonctionne une seule fois pendant 90 jours. Aucun e-mail ne sera envoyé.');
+ const state=el('p',{role:'status'}),actions=el('div',{class:'row'});
+ const date=value=>new Date(value*1000).toLocaleString('fr-FR');
+ function paint(expires){
+  state.textContent=expires?'Code actif jusqu’au '+date(expires)+'.':'Aucun code actif.';
+  actions.replaceChildren(button(expires?'Remplacer le code':'Créer un code de secours',()=>manage('create')));
+  if(expires)actions.append(button('Révoquer le code',()=>manage('revoke'),'link'));
+ }
+ function manage(operation){
+  const create=operation==='create';
+  const password=el('input',{type:'password',required:true,autocomplete:'current-password',maxlength:128});
+  const submit=el('button',{type:'submit',class:'primary',text:create?'Générer le code':'Confirmer la révocation'});
+  const notice=el('p',{role:'alert',class:'hint'});
+  const form=el('form',{},el('p',{text:create?'Le nouveau code remplacera tout code précédent. Gardez-le hors de cet appareil.':'Le code actuel ne pourra plus servir à récupérer votre compte.'}),
+    el('label',{},'Mot de passe actuel',password),notice,submit);
+  const dialog=$('#dialog');
+  showDialog(create?'Créer un code de secours':'Révoquer mon code',form);
+  const epoch=dialogEpoch;
+  const current=()=>epoch===dialogEpoch&&dialog.open&&form.isConnected;
+  dialog.addEventListener('close',()=>{password.value='';if(!dialog.open&&form.isConnected)form.remove()},{once:true});
+  form.addEventListener('submit',async e=>{
+   e.preventDefault();
+   if(acting||submit.disabled)return;
+   submit.disabled=true;notice.textContent='Vérification en cours…';
+   const body={operation,current_password:password.value};password.value='';
+   const result=await action(async()=>{
+    try{return await api('/account/recovery',{method:'POST',body})}
+    catch(err){
+     if(current())notice.textContent=err.retryable?'Résultat incertain. Actualisez Mon compte avant de recommencer.':err.message;
+     throw err;
+    }
+   });
+   if(!result){submit.disabled=false;return}
+   if(box.isConnected)paint(result.expires);
+   if(!current())return;
+   if(!create){dialog.close();return}
+   const value=el('input',{type:'text',readonly:'',autocomplete:'off',spellcheck:'false','aria-label':'Votre code de secours',value:result.code});
+   const copy=button('Copier le code',async()=>{
+    value.focus();value.select();
+    try{await navigator.clipboard.writeText(value.value);notice.textContent='Code copié. Conservez-le dans un endroit sûr.'}
+    catch{notice.textContent='Le code est sélectionné. Copiez-le manuellement.'}
+   });
+   notice.textContent='Ce code ne sera plus affiché après fermeture. Ne le communiquez à personne.';
+   form.replaceChildren(notice,value,copy,button('J’ai conservé mon code',()=>dialog.close(),'primary'));
+   value.focus();value.select();
+   const discard=()=>{value.value='';window.removeEventListener('pagehide',discard)};
+   dialog.addEventListener('close',discard,{once:true});
+   window.addEventListener('pagehide',discard,{once:true});
+  });
+ }
+ box.append(state,actions);
+ paint(sessions.recovery_expires);
+ return box;
+}
+
+function openRecovery(){
+ const token=el('input',{type:'password',name:'token',autocomplete:'off',autocapitalize:'none',spellcheck:'false',minlength:20,maxlength:128,required:true});
+ const next=el('input',{type:'password',name:'password',autocomplete:'new-password',minlength:12,maxlength:128,required:true});
+ const confirm=el('input',{type:'password',autocomplete:'new-password',maxlength:128,required:true});
+ const status=el('p',{role:'alert',class:'hint'});
+ const submit=el('button',{type:'submit',class:'primary',text:'Réinitialiser mon mot de passe'});
+ const form=el('form',{},el('p',{text:'Utilisez le code créé dans Mon compte ou le code temporaire fourni par l’opérateur de test. Toutes vos sessions seront fermées.'}),
+  el('label',{},'Code de secours ou code temporaire',token),
+  el('label',{},'Nouveau mot de passe (12 caractères minimum)',next),
+  el('label',{},'Confirmer le nouveau mot de passe',confirm),status,submit,
+  el('details',{},el('summary',{text:'Je n’ai pas de code'}),el('p',{text:'Si vous êtes encore connecté sur un autre appareil et connaissez votre mot de passe, créez un code dans Mon compte. Sinon, contactez la personne qui organise votre test. La préproduction ne distribue pas de codes par e-mail.'})));
+ const dialog=$('#dialog');
+ showDialog('Récupérer votre accès',form);
+ const epoch=dialogEpoch;
+ dialog.addEventListener('close',()=>{form.reset();if(!dialog.open&&form.isConnected)form.remove()},{once:true});
+ form.addEventListener('submit',async e=>{
+  e.preventDefault();
+  if(acting||submit.disabled)return;
+  if(next.value!==confirm.value){status.textContent='Les mots de passe doivent être identiques.';confirm.focus();return}
+  submit.disabled=true;status.textContent='Réinitialisation en cours…';
+  const body={token:token.value.trim(),password:next.value};
+  const result=await action(async()=>{
+   try{return await api('/v4/account/reset',{method:'POST',body})}
+   catch(err){
+    status.textContent=err.retryable?'Confirmation non reçue. Essayez de vous connecter avec votre nouveau mot de passe avant de recommencer.':err.message;
+    throw err;
+   }
+  });
+  submit.disabled=false;
+  if(!result||dialogEpoch!==epoch||!dialog.open)return;
+  form.reset();dialog.close();authTab(false);
+  $('#login-form [name=password]').value='';
+  msg('Mot de passe remplacé. Reconnectez-vous puis créez un nouveau code de secours.','success',false);
+  $('#login-form [name=email]').focus();
+ });
+}
+
 function passwordPanel(available){
- const box=panel('Mot de passe',available?'Enregistrez votre nouveau mot de passe, puis reconnectez-vous. Toutes les sessions seront fermées.':'Le mot de passe de ce compte de démonstration est géré par l’opérateur.');
+ const box=panel('Mot de passe',available?'Enregistrez votre nouveau mot de passe, puis reconnectez-vous. Toutes les sessions seront fermées et tout code de secours sera invalidé.':'Le mot de passe de ce compte de démonstration est géré par l’opérateur.');
  if(!available)return box;
  const current=el('input',{name:'current_password',type:'password',autocomplete:'current-password',maxlength:128,required:true});
  const next=el('input',{name:'new_password',type:'password',autocomplete:'new-password',minlength:12,maxlength:128,required:true});
@@ -2459,31 +2571,58 @@ function passwordPanel(available){
  return box;
 }
 
+function devicePanel(sessions){
+ const list=el('details',{class:'account-history'},el('summary',{text:'Sessions ouvertes · '+sessions.active_sessions}),
+  el('p',{class:'hint',text:'Une session correspond à une connexion. Le navigateur et l’appareil indiqués sont approximatifs. Plusieurs sessions peuvent appartenir au même appareil.'}));
+ const when=t=>new Date(t*1000).toLocaleString('fr-FR');
+ for(const device of sessions.devices){
+  const block=el('article',{class:'item'},el('h4',{text:device.family+(device.current?' · Session actuelle':'')}),
+   device.started?el('p',{class:'small',text:'Connexion le '+when(device.started)}):null,
+   el('p',{class:'small',text:'Expiration le '+when(device.expires)}));
+  if(!device.current&&device.reference){
+   const remove=button('Déconnecter cette session',()=>ask('Déconnecter cette session ?',
+    device.family+' · Expiration le '+when(device.expires)+'. Votre session actuelle restera ouverte.',
+    ()=>api('/account/sessions/'+device.reference+'/revoke',{method:'POST'}),'Session déconnectée.'));
+   remove.setAttribute('aria-label','Déconnecter cette session · '+device.family+' · expiration le '+when(device.expires));
+   block.append(remove);
+  }
+  list.append(block);
+ }
+ list.append(button('Actualiser les sessions',()=>render(),'link'));
+ return list;
+}
+
 async function renderPersonalData(target){
   target.append(heading('Mon compte','Retrouvez vos informations personnelles, les réglages de votre session et vos données.'));
   const box=panel('Mes informations','Données fictives uniquement dans cette préproduction privée.');
-  const data=await api('/account/export');
+  const data=await api('/account/overview');
   const form=el('form',{},field('Votre nom affiché','name','text',{value:data.user.name,minlength:2,maxlength:100}),el('button',{type:'submit',text:'Enregistrer mon nom',class:'outline'}));form.addEventListener('submit',async e=>{e.preventDefault();const r=await action(()=>api('/v4/account',{method:'PUT',body:formValue(form)}),'Nom enregistré.');if(r){appState.user.name=r.name;render()}});box.append(form);
   box.append(el('p',{text:`Compte : ${data.user.name} · ${data.user.email} · rôle ${data.user.role}`}));
   if(data.user.login_alias)box.append(el('p',{text:'Identifiant de connexion : '+data.user.login_alias}));
-  box.append(el('p',{text:`Projets personnels : ${data.own_projects.length} · Candidatures : ${data.own_applications.length} · Messages écrits : ${data.own_messages.length}`}));
-  const sessions=await api('/account/sessions');
-  box.append(el('p',{class:'quiet',text:`Sessions actives dans ce laboratoire : ${sessions.active_sessions}`}));
+  box.append(el('p',{text:`Projets personnels : ${data.counts.projects} · Candidatures : ${data.counts.applications} · Messages écrits : ${data.counts.messages}`}));
+  const sessions=data.sessions;
+  if(sessions.devices?.length)box.append(devicePanel(sessions));
+  else box.append(el('p',{class:'quiet',text:`Sessions actives dans ce laboratoire : ${sessions.active_sessions}`}));
   if(sessions.active_sessions>1)box.append(button('Déconnecter les autres sessions',async()=>{
     const result=await action(()=>api('/account/sessions/revoke-others',{method:'POST'}),'Les autres sessions ont été invalidées.');
     if(result)await render();
   }));
-  const activity=await api('/account/activity');
   const log=panel('Mes actions de démonstration','Journal limité à vos 50 événements les plus récents ; aucune activité d’un autre compte.');
-  if(!activity.items.length)log.append(el('p',{class:'empty',text:'Pas encore d’événement suivi.'}));
-  for(const event of activity.items)log.append(el('p',{class:'mini',text:`${event.created_at} — ${event.action} — ${event.target_type} #${event.target_id}`}));
-  box.append(button('Télécharger mon export JSON local',()=>{
-    const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});
+  if(!data.activity.length)log.append(el('p',{class:'empty',text:'Pas encore d’événement suivi.'}));
+  const eventLabel={session_removed:'Autres sessions déconnectées',password_changed:'Mot de passe modifié',password_recovered:'Accès récupéré par code',recovery_created:'Code de secours créé',recovery_revoked:'Code de secours révoqué',team_granted:'Lecture des missions accordée',team_removed:'Accès salarié retiré',team_invited:'Invitation créée',team_requested:'Accès demandé',review_submitted:'Avis soumis',review_withdrawn:'Avis retiré',trade_declared:'Déclaration professionnelle enregistrée'};
+  for(const event of data.activity)log.append(el('p',{class:'mini',text:new Date(event.created_at).toLocaleString('fr-FR')+' · '+(eventLabel[event.action]||event.action+' · '+event.target_type+' #'+event.target_id)}));
+  box.append(button('Télécharger mon export JSON local',async()=>{
+    const epoch=renderEpoch;
+    const exported=await action(()=>api('/account/export',{timeoutMs:60000}));
+    if(!exported||epoch!==renderEpoch||!box.isConnected)return;
+    const blob=new Blob([JSON.stringify(exported,null,2)],{type:'application/json'});
     const url=URL.createObjectURL(blob);const a=el('a',{href:url,download:'ucp-lab-donnees-fictives.json'});
-    document.body.append(a);a.click();a.remove();URL.revokeObjectURL(url);
+    document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
   }));
   const history=el('details',{class:'account-history'},el('summary',{text:'Afficher mon historique d’activité'}),log);
-  target.append(box,passwordPanel(sessions.password_change_available),history);
+  target.append(box,passwordPanel(sessions.password_change_available));
+  if(sessions.recovery_available)target.append(recoveryPanel(sessions));
+  target.append(history);
 }
 async function loadCatalog(){catalog=(await api('/catalog')).items;for(const t of catalog)trades[t.id]=t.label}
 let entrySpace='requester';
@@ -2509,7 +2648,7 @@ $('#register-form [name=role]').addEventListener('change',e=>selectEntrySpace(e.
 selectEntrySpace(location.pathname==='/professionnel'?'professional':'requester');
 function authTab(register){$('#tab-login').classList.toggle('selected',!register);$('#tab-register').classList.toggle('selected',register);$('#login-form').hidden=register;$('#register-form').hidden=!register;msg('')}
 $('#tab-login').addEventListener('click',()=>authTab(false));$('#tab-register').addEventListener('click',()=>authTab(true));
-$('#login-form').addEventListener('submit',async e=>{e.preventDefault();const r=await action(()=>api('/login',{method:'POST',body:formValue(e.currentTarget)}));if(r){$('#login-form [name=password]').value='';appState.user={id:r.user_id,name:r.name,role:r.role};appState.projectFilters=null;appState.favoriteFilters=null;appState.csrf=r.csrf;appState.view=null;const token=renderEpoch+1;await render();if(token===renderEpoch)focusPageHeading()}});
+$('#login-form').addEventListener('submit',async e=>{e.preventDefault();const r=await action(()=>api('/login',{method:'POST',body:formValue(e.currentTarget)}));if(r){$('#login-form [name=password]').value='';appState.user={id:r.user_id,name:r.name,role:r.role,notification_view:r.notification_view};appState.projectFilters=null;appState.favoriteFilters=null;appState.csrf=r.csrf;appState.view=null;const token=renderEpoch+1;await render();if(token===renderEpoch)focusPageHeading()}});
 $('#register-form').addEventListener('submit',async e=>{e.preventDefault();const d=formValue(e.currentTarget);const r=await action(()=>api('/register',{method:'POST',body:d}));if(r){$('#register-form [name=password]').value='';UCPAnalytics.track('account_created',{role:d.role});authTab(false);$('#login-form [name=email]').value=d.email;$('#login-form [name=password]').focus();msg('Votre compte de test est créé. Connectez-vous pour commencer.','success')}});
 function clearAccountSession(){
  $('#login-form').reset();$('#register-form').reset();selectEntrySpace(entrySpace);
@@ -2532,7 +2671,15 @@ $('#dialog').addEventListener('close',()=>{if($('#dialog').open)return;const pre
 $('#dialog-close').addEventListener('click',()=>$('#dialog').close());
 $('#release-notes').addEventListener('click',()=>{
  const details=el('div',{class:'release-notes-dialog'},
-  el('p',{text:'Mise à jour du 2 décembre 2026.'}),
+  el('p',{text:'Mise à jour du 15 décembre 2026 · Bêta privée'}),
+  el('ul',{},
+   el('li',{text:'Dans Mon compte, créez un code de secours à usage unique et conservez-le hors de votre appareil. Si vous oubliez votre mot de passe, choisissez « Récupérer l’accès à mon compte » à la connexion.'}),
+   el('li',{text:'Consultez les sessions ouvertes et déconnectez un navigateur précis. L’export des messages et photos se charge uniquement à votre demande.'}),
+   el('li',{text:'Dans Notifications, choisissez un sujet et un état de lecture, puis cliquez sur « Mémoriser cette vue ». Les autres alertes restent disponibles.'}),
+   el('li',{text:'Dans Mon entreprise, un gestionnaire peut inviter un salarié à consulter les missions de son profil. Il doit confirmer la référence de la demande avant de lui ouvrir l’accès.'}),
+   el('li',{text:'Après la clôture du chantier, vous pouvez proposer un avis séparé de votre commentaire privé. Un modérateur l’examine avant son affichage dans les candidatures.'})
+  ),
+  el('details',{},el('summary',{text:'Changements précédents · 2 décembre 2026'}),
   el('ul',{},
    el('li',{text:'Assistance : recherchez vos demandes par numéro et par état, y compris les dossiers plus anciens.'}),
    el('li',{text:'Notifications : lisez directement la réponse à votre demande d’assistance ou à votre signalement et retrouvez le texte envoyé.'}),
@@ -2576,12 +2723,13 @@ $('#release-notes').addEventListener('click',()=>{
    el('li',{text:'Mes projets : un tableau de suivi affiche vos brouillons et les annonces ouvertes, sélectionnées ou terminées avec des raccourcis qui appliquent les filtres correspondants.'}),
    el('li',{text:'Annonce de chantier : renseignez une surface, une longueur, une largeur ou une hauteur dans l’étape « Les détails ». Ces mesures facultatives sont enregistrées avec le brouillon, visibles dans le projet et modifiables avant sélection.'})
   ),
-  el('p',{class:'small muted',text:'Version 2026.12.02. Les modifications concernent les espaces connectés. Une partie des informations est accessible après ouverture des sections repliables.'})
+  ),
+  el('p',{class:'small muted',text:'Version 2026.12.15. Les modifications concernent les espaces connectés. Une partie des informations est accessible après ouverture des sections repliables.'})
  );
  showDialog('Les nouveautés UX/UI d’UCP',details);
 });
-$('#privacy-open').addEventListener('click',()=>showDialog('Vos données dans cette version',el('div',{},el('p',{text:'Cette version privée conserve les comptes, projets et messages dans la base de cet environnement (PostgreSQL en préproduction, SQLite en local). N’utilisez que des données fictives. Aucun traceur PostHog, enregistrement de session ou paiement n’est activé.'}),el('p',{text:'Les photos sont réencodées sans métadonnées GPS. Elles ne sont accessibles qu’à leur propriétaire, à la modération et au professionnel sélectionné autorisé.'}),el('p',{text:'L’export est disponible dans Mon compte. La suppression d’un compte ayant un historique nécessite une intervention opérateur. Les conditions et durées de conservation doivent être validées avant toute ouverture.'}))));
-$('#reset-open').addEventListener('click',()=>{const f=el('form',{},el('p',{text:'Dans ce laboratoire, l’opérateur génère un code temporaire avec la commande recovery.py. Aucun email n’est envoyé. Saisissez le code ici.'}),field('Code de récupération','token','text',{minlength:20,maxlength:128}),field('Nouveau mot de passe','password','password',{minlength:12,maxlength:128}),el('button',{type:'submit',class:'primary',text:'Réinitialiser mon mot de passe'}));f.addEventListener('submit',async e=>{e.preventDefault();const r=await action(()=>api('/v4/account/reset',{method:'POST',body:formValue(f)}),'Mot de passe remplacé. Les anciennes sessions ont été révoquées.');if(r)$('#dialog').close()});showDialog('Récupérer votre accès',f)});
+$('#privacy-open').addEventListener('click',()=>showDialog('Vos données dans cette version',el('div',{},el('p',{text:'Cette version privée conserve les comptes, projets et messages dans la base de cet environnement (PostgreSQL en préproduction, SQLite en local). N’utilisez que des données fictives. UCP conserve pour vos sessions la famille de navigateur et d’appareil ainsi que les horaires de connexion et d’expiration. Aucun enregistrement vidéo de votre navigation, traceur PostHog ni paiement n’est activé.'}),el('p',{text:'Les photos sont réencodées sans métadonnées GPS. Elles ne sont accessibles qu’à leur propriétaire, à la modération et au professionnel sélectionné autorisé.'}),el('p',{text:'L’export est disponible dans Mon compte. La suppression d’un compte ayant un historique nécessite une intervention opérateur. Les conditions et durées de conservation doivent être validées avant toute ouverture.'}))));
+$('#reset-open').addEventListener('click',openRecovery);
 const guidedHelp=(window.UCPAssistantAI||window.UCPGuidedHelp)?.create({
  local:window.UCPLocalAI||{status:()=>({configured:false,reason:'Moteur local introuvable.'}),send:async()=>{throw Error('Moteur local introuvable.')},reset:()=>{}},
  search:async filters=>{

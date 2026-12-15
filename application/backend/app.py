@@ -12,6 +12,9 @@ from fastapi import Path as PathParam
 from fastapi import FastAPI, Request, Response, HTTPException, Depends, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, EmailStr, Field, SecretStr, StrictInt, ValidationError, field_validator
 
@@ -43,6 +46,14 @@ from application_rate import load_limits, enforce as enforce_application_rate
 APPLICATION_LIMITS = load_limits()
 
 app = FastAPI(title='UCP LAB — API locale non publique', docs_url=None, redoc_url=None, openapi_url=None)
+
+@app.exception_handler(RequestValidationError)
+async def protected_validation(request:Request,exc:RequestValidationError):
+    # Never echo credential fields or raw request bodies in validation errors.
+    if request.url.path in ('/api/register','/api/login','/api/team/join','/api/admin/bootstrap'):
+        messages=[{'msg':err['msg'],'loc':err['loc'],'type':err['type']} for err in exc.errors()]
+        return JSONResponse(status_code=422,content={'detail':messages})
+    return await request_validation_exception_handler(request,exc)
 
 @app.middleware('http')
 async def security_headers(request: Request, call_next):
@@ -91,6 +102,10 @@ def init_db():
             user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE);
           CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             csrf_hash TEXT NOT NULL, expires INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS session_devices(
+            session_key TEXT PRIMARY KEY REFERENCES sessions(token_hash) ON DELETE CASCADE,
+            family TEXT NOT NULL, started BIGINT NOT NULL);
+          CREATE INDEX IF NOT EXISTS idx_sessions_owner_expiry ON sessions(user_id,expires);
           CREATE TABLE IF NOT EXISTS auth_failures(email TEXT PRIMARY KEY,
             attempts INTEGER NOT NULL DEFAULT 0, last_attempt INTEGER NOT NULL DEFAULT 0,
             locked_until INTEGER NOT NULL DEFAULT 0);
@@ -110,11 +125,15 @@ def init_db():
             created_at TEXT NOT NULL, UNIQUE(project_id, professional_id));
           CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY, application_id INTEGER NOT NULL REFERENCES applications(id),
             sender_id INTEGER NOT NULL REFERENCES users(id), body TEXT NOT NULL, created_at TEXT NOT NULL);
+          CREATE INDEX IF NOT EXISTS idx_messages_sender ON messages(sender_id);
           CREATE TABLE IF NOT EXISTS beta_interest(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
             wants_interview TEXT NOT NULL CHECK(wants_interview IN ('yes','maybe','no')),
             consent INTEGER NOT NULL CHECK(consent=1), consent_version TEXT NOT NULL, consent_at TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, actor_id INTEGER NOT NULL REFERENCES users(id),
             action TEXT NOT NULL, target_type TEXT NOT NULL, target_id INTEGER NOT NULL, created_at TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS notification_views(
+            user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            topic TEXT NOT NULL, unread_only INTEGER NOT NULL CHECK(unread_only IN (0,1)));
           CREATE TABLE IF NOT EXISTS notifications(id INTEGER PRIMARY KEY,
             recipient_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             event_type TEXT NOT NULL, entity_id INTEGER NOT NULL, created_at TEXT NOT NULL,
@@ -245,6 +264,12 @@ def session_csrf(session_token, csrf_seed):
     return hmac.new(session_token.encode(), b'ucp:csrf:v1:' + csrf_seed.encode(), 'sha256').hexdigest()
 
 NOTIFICATION_TYPES = {
+    'session_removed':'Une ou plusieurs autres sessions ont été déconnectées depuis Mon compte.',
+    'recovery_created': 'Un code de secours a été créé. Si vous ne reconnaissez pas cette action, modifiez votre mot de passe.',
+    'recovery_revoked': 'Votre code de secours a été révoqué.',
+    'password_recovered': 'Votre mot de passe a été réinitialisé avec un code. Les anciennes sessions ont été fermées.',
+    'password_changed': 'Votre mot de passe a été modifié. Les anciennes sessions ont été fermées.',
+
     'team_requested': 'Un compte demande à rejoindre votre équipe. Confirmez son identité dans Entreprise.',
     'team_removed': 'Votre accès au profil lié a été retiré.',
     'team_granted': 'Vos missions sont disponibles dans Entreprise.',
@@ -285,7 +310,7 @@ NOTICE_TOPICS = {
                  'project_intake_paused','project_intake_resumed'),
     'messages': ('new_message','linked_conversation_paused','linked_conversation_changed'),
     'support': ('support_resolved','report_resolved'),
-    'account': ('team_requested','team_removed','team_granted','review_published','review_rejected','profile_test_authorized','profile_review_required','profile_test_suspended',
+    'account': ('session_removed','recovery_created','recovery_revoked','password_recovered','password_changed','team_requested','team_removed','team_granted','review_published','review_rejected','profile_test_authorized','profile_review_required','profile_test_suspended',
                 'test_access_activated','test_access_revoked','account_suspended','account_restored',
                 'linked_profile_paused','linked_profile_resumed'),
 }
@@ -356,6 +381,23 @@ def notification_counts(c,owner,topic):
     return {'unread':total,'topic_unread':scoped}
 
 
+class NoticeView(BaseModel):
+    topic: NoticeTopic | Literal['all']
+    unread_only: bool = Field(strict=True)
+
+def notification_view(c,uid):
+    row=c.execute('SELECT topic,unread_only FROM notification_views WHERE user_id=?',(uid,)).fetchone()
+    if not row:return {'topic':'all','unread_only':False}
+    return {'topic':row['topic'],'unread_only':bool(row['unread_only'])}
+
+@app.put('/api/account/notification-view')
+def save_notification_view(body:NoticeView,user=Depends(get_user)):
+    with authenticated_db(user,write=True) as c:
+        c.execute('''INSERT INTO notification_views(user_id,topic,unread_only) VALUES(?,?,?)
+            ON CONFLICT(user_id) DO UPDATE SET topic=excluded.topic,unread_only=excluded.unread_only''',
+            (user['id'],body.topic,int(body.unread_only)))
+        return notification_view(c,user['id'])
+
 @app.get('/api/notifications')
 def list_notifications(user=Depends(get_user),before_id:Annotated[int|None,Query(ge=1)]=None,unread_only:bool=False,topic:NoticeTopic|None=None):
     with authenticated_db(user,write=False) as c:
@@ -367,7 +409,7 @@ def list_notifications(user=Depends(get_user),before_id:Annotated[int|None,Query
         target = "NULL AS target_application_id, NULL AS target_project_id"
         if user['role']=='requester':
             target = """NULL AS target_application_id,
-                CASE WHEN n.event_type IN ('new_application','application_withdrawn') THEN
+                CASE WHEN n.event_type IN ('new_application','application_withdrawn','review_published','review_rejected') THEN
                     (SELECT p.id FROM applications a JOIN projects p ON p.id=a.project_id
                      WHERE a.id=n.entity_id AND p.requester_id=n.recipient_id)
                 END AS target_project_id"""
@@ -733,7 +775,7 @@ def register(body:Register):
             error(409,'Cet email existe déjà')
 
 @app.post('/api/login')
-def login(body:Login,response:Response):
+def login(body:Login,response:Response,request:Request):
     identifier=body.email.strip().lower()
     stamp=int(time.time())
     with connect() as c:
@@ -769,13 +811,17 @@ def login(body:Login,response:Response):
         stamp=int(time.time())
         if locked and locked['locked_until']>stamp:error(429,'Trop de tentatives de démonstration. Réessayez plus tard.')
         user=current
+        preference=notification_view(c,user['id'])
         c.execute('DELETE FROM auth_failures WHERE email=?',(email,))
         t=secrets.token_urlsafe(32); csrf_seed=hash_token(secrets.token_urlsafe(32))
+        c.execute('DELETE FROM sessions WHERE user_id=? AND expires<=?',(user['id'],stamp))
         c.execute('INSERT INTO sessions(token_hash,user_id,csrf_hash,expires) VALUES(?,?,?,?)',
                   (hash_token(t),user['id'],csrf_seed,stamp+SESSION_SECONDS))
+        c.execute('INSERT INTO session_devices(session_key,family,started) VALUES(?,?,?)',
+                  (hash_token(t),device_family(request.headers.get('user-agent','')),stamp))
         c.execute('COMMIT')
     response.set_cookie('ucp_lab_sid',t,max_age=SESSION_SECONDS,httponly=True,samesite='strict',secure=HOSTING.staging,path='/')
-    return {'user_id':user['id'],'role':user['role'],'name':user['name'],'csrf':session_csrf(t,csrf_seed)}
+    return {'user_id':user['id'],'role':user['role'],'name':user['name'],'csrf':session_csrf(t,csrf_seed),'notification_view':preference}
 
 @app.get('/api/me')
 def me(user=Depends(get_user)):
@@ -786,11 +832,96 @@ def me(user=Depends(get_user)):
 @app.get('/api/account/sessions')
 def own_sessions(request:Request,user=Depends(get_user)):
     # Only counts are shared; session tokens, hashes, IP addresses are never returned.
-    with authenticated_db(user,write=False) as c:
-        total=c.execute('SELECT COUNT(*) FROM sessions WHERE user_id=? AND expires>?',
-                        (user['id'],int(time.time()))).fetchone()[0]
-    return {'active_sessions':total,'current':True,'laboratory':True,
+    with authenticated_db(user) as c:
+        return session_summary(c,user)
+
+def device_family(agent):
+    # Display hints only. Never persist raw user agents or use them to grant access.
+    agent=agent.lower()
+    device=next((label for key,label in (('iphone','iPhone'),('ipad','iPad'),('android','Android'),
+        ('windows','Windows'),('macintosh','Mac'),('linux','Linux')) if key in agent),'Appareil inconnu')
+    browser=next((label for key,label in (('edg/','Edge'),('edga/','Edge'),('edgios/','Edge'),
+        ('firefox/','Firefox'),('fxios/','Firefox'),('opr/','Opera'),('crios/','Chrome'),
+        ('chrome/','Chrome'),('safari/','Safari')) if key in agent),None)
+    return device+(' · '+browser if browser else '')
+
+def other_session_ref(user,target):
+    # Scoped to this signed-in session. Not a credential, stable across refreshes.
+    return hmac.new(user['session_token_hash'].encode(),
+                    ('ucp:manage-session:v1:'+target).encode(),hashlib.sha256).hexdigest()[:32]
+
+def active_devices(c,user):
+    rows=c.execute("""SELECT s.token_hash,s.expires,d.family,d.started
+        FROM sessions s LEFT JOIN session_devices d ON d.session_key=s.token_hash
+        WHERE s.user_id=? AND s.expires>? ORDER BY s.expires DESC,s.token_hash""",
+        (user['id'],int(time.time()))).fetchall()
+    result=[]
+    for row in rows:
+        current=row['token_hash']==user['session_token_hash']
+        result.append({'current':current,'family':row['family'] or 'Appareil non renseigné',
+                       'started':row['started'],'expires':row['expires'],
+                       'reference':None if current else other_session_ref(user,row['token_hash'])})
+    return sorted(result,key=lambda d:not d['current'])
+
+@app.post('/api/account/sessions/{reference}/revoke')
+def revoke_device(reference:Annotated[str,PathParam(pattern=r'^[0-9a-f]{32}$')],user=Depends(get_user)):
+    with authenticated_db(user,write=True) as c:
+        candidates=c.execute("""SELECT token_hash FROM sessions
+            WHERE user_id=? AND token_hash<>? AND expires>?""",
+            (user['id'],user['session_token_hash'],int(time.time()))).fetchall()
+        for row in candidates:
+            if hmac.compare_digest(other_session_ref(user,row['token_hash']),reference):
+                c.execute('DELETE FROM sessions WHERE token_hash=? AND user_id=?',(row['token_hash'],user['id']))
+                account_event(c,user['id'],'session_removed')
+                return {'ok':True}
+        error(404,'Cette session n’est plus disponible. Actualisez votre compte.')
+
+
+def session_summary(c,user):
+    devices=active_devices(c,user)
+    recovery=c.execute('SELECT MAX(expires) FROM resets WHERE user_id=? AND expires>?',(user['id'],int(time.time()))).fetchone()[0]
+    return {'recovery_available':recovery_allowed(user),'recovery_expires':recovery,
+            'devices':devices,'active_sessions':len(devices),'current':True,'laboratory':True,
             'password_change_available':user['email'] not in DEMO_ROLES}
+
+class RecoveryRequest(BaseModel):
+    current_password: SecretStr = Field(min_length=1,max_length=128)
+    operation: Literal['create','revoke']
+
+def recovery_allowed(user):
+    return user['role'] in ('professional','requester') and user['email'] not in DEMO_ROLES
+
+def account_event(c,uid,event):
+    c.execute("INSERT INTO audit(actor_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
+              (uid,event,'user',uid,now()))
+    queue_notice(c,uid,event,uid)
+
+def replace_credentials(c,uid,email,salt,digest,event):
+    c.execute('UPDATE users SET pw_salt=?,pw_hash=? WHERE id=?',(salt,digest,uid))
+    for table in ('resets','sessions','password_change_attempts'):
+        c.execute('DELETE FROM '+table+' WHERE user_id=?',(uid,))
+    c.execute('DELETE FROM auth_failures WHERE email=?',(email,))
+    account_event(c,uid,event)
+
+def change_recovery(c,uid,operation):
+    c.execute('DELETE FROM resets WHERE user_id=?',(uid,))
+    if operation=='revoke':
+        account_event(c,uid,'recovery_revoked')
+        return {'ok':True,'expires':None}
+    code=secrets.token_urlsafe(32)
+    expires=int(time.time())+90*86400
+    c.execute('INSERT INTO resets(token_hash,user_id,expires) VALUES(?,?,?)',(hash_token(code),uid,expires))
+    account_event(c,uid,'recovery_created')
+    return {'ok':True,'code':code,'expires':expires}
+
+@app.post('/api/account/recovery')
+async def manage_recovery(request:Request,user=Depends(get_user)):
+    if not recovery_allowed(user):error(403,'Gestion indisponible pour ce compte.')
+    try:body=RecoveryRequest.model_validate(await request.json())
+    except (ValidationError,ValueError,TypeError):
+        error(422,'Indiquez votre mot de passe actuel et l’action souhaitée.')
+    return await run_in_threadpool(change_password,user,body)
+
 
 def change_password(user, body):
     if user['email'] in DEMO_ROLES:
@@ -807,11 +938,12 @@ def change_password(user, body):
             error(429,throttle_message)
 
     current_password=body.current_password.get_secret_value()
-    new_password=body.new_password.get_secret_value()
+    management=isinstance(body,RecoveryRequest)
+    new_password=None if management else body.new_password.get_secret_value()
     correct=hmac.compare_digest(pw(current_password,previous['pw_salt']),previous['pw_hash'])
     if correct and current_password==new_password:
         error(422,'Choisissez un mot de passe différent du mot de passe actuel.')
-    if correct:
+    if correct and not management:
         salt=secrets.token_hex(16)
         digest=pw(new_password,salt)
 
@@ -824,13 +956,8 @@ def change_password(user, body):
         if failures and failures['locked_until']>stamp:
             error(429,throttle_message)
         if correct:
-            c.execute('UPDATE users SET pw_salt=?,pw_hash=? WHERE id=?',(salt,digest,uid))
-            c.execute('DELETE FROM resets WHERE user_id=?',(uid,))
-            c.execute('DELETE FROM sessions WHERE user_id=?',(uid,))
-            c.execute('DELETE FROM password_change_attempts WHERE user_id=?',(uid,))
-            c.execute('DELETE FROM auth_failures WHERE email=?',(user['email'],))
-            c.execute('INSERT INTO audit(actor_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)',
-                      (uid,'password_changed','user',uid,now()))
+            if management:return change_recovery(c,uid,body.operation)
+            replace_credentials(c,uid,user['email'],salt,digest,'password_changed')
             return
 
         count=failures['attempts']+1 if failures and failures['last_attempt']>=stamp-900 else 1
@@ -861,6 +988,7 @@ def revoke_other_sessions(request:Request,user=Depends(get_user)):
     with authenticated_db(user,write=True) as c:
         deleted=c.execute('DELETE FROM sessions WHERE user_id=? AND token_hash!=?',
                           (user['id'],current)).rowcount
+        if deleted:account_event(c,user['id'],'session_removed')
     return {'ok':True,'revoked':deleted,'current_session_preserved':True}
 
 @app.get('/api/account/activity')
@@ -882,9 +1010,10 @@ def admin_audit(user=Depends(require('admin'))):
 @app.get('/api/session')
 def read_session(request:Request,user=Depends(get_user)):
     with authenticated_db(user) as c:
+        preference=notification_view(c,user['id'])
         seed=c.execute('SELECT csrf_hash FROM sessions WHERE token_hash=?',(user['session_token_hash'],)).fetchone()['csrf_hash']
     return {'id':user['id'],'name':user['name'],'email':user['email'],'role':user['role'],
-            'csrf':session_csrf(request.cookies['ucp_lab_sid'],seed)}
+            'csrf':session_csrf(request.cookies['ucp_lab_sid'],seed),'notification_view':preference}
 
 @app.post('/api/logout')
 def logout(response:Response,request:Request,user=Depends(get_user)):
@@ -904,6 +1033,7 @@ def save_profile(body:Profile,user=Depends(require('professional'))):
         if trade!=body.trade and trade not in secondary: secondary.append(trade)
     if len(secondary)>4:error(422,'Maximum 5 métiers avec métier principal')
     with authenticated_db(user,write=True) as c:
+        c.execute('DELETE FROM trade_declarations WHERE owner_id=? AND substr(siret,1,9)<>?',(user['id'],body.siren))
         # A test-authorized profile must lose approval when its scope changes.
         previous=c.execute('SELECT approved,subscription_active FROM profiles WHERE user_id=?',(user['id'],)).fetchone()
         c.execute('''INSERT INTO profiles(user_id,trade,town,siren,service_areas,service_trades,approved,subscription_active)
@@ -1409,6 +1539,21 @@ def send_message(aid:int,body:Message,request:Request,user=Depends(get_user)):
         c.execute('COMMIT')
     return {'id':cur.lastrowid,'ok':True}
 
+@app.get('/api/account/overview')
+def account_overview(user=Depends(get_user)):
+    # Do not materialize photos, messages or draft contents to show three counts.
+    with authenticated_db(user) as c:
+        uid=user['id']
+        counts=c.execute('''SELECT
+            (SELECT COUNT(*) FROM projects WHERE requester_id=?) AS projects,
+            (SELECT COUNT(*) FROM applications WHERE professional_id=?) AS applications,
+            (SELECT COUNT(*) FROM messages WHERE sender_id=?) AS messages''',(uid,uid,uid)).fetchone()
+        history=c.execute('''SELECT action,target_type,target_id,created_at FROM audit
+            WHERE actor_id=? ORDER BY id DESC LIMIT 50''',(uid,)).fetchall()
+        return {'user':{key:user[key] for key in ('name','email','role','login_alias')},
+                'counts':dict(counts),'sessions':session_summary(c,user),
+                'activity':[dict(row) for row in history]}
+
 @app.get('/api/account/export')
 def account_export(user=Depends(get_user)):
     # Limited lab export: only the authenticated participant's records, never another user's messages.
@@ -1430,12 +1575,18 @@ def account_export(user=Depends(get_user)):
         own_searches=[serialize_search(r) for r in c.execute('SELECT id,label,payload,created_at FROM saved_searches WHERE owner_id=? ORDER BY id DESC',(user['id'],))]
         own_favorites=[dict(r) for r in c.execute('SELECT project_id,created_at FROM project_favorites WHERE owner_id=? ORDER BY id DESC',(user['id'],))]
         own_feedback=[dict(r) for r in c.execute('SELECT project_id,application_id,rating,comment,created_at FROM project_feedback WHERE requester_id=? ORDER BY created_at DESC',(user['id'],))]
+        own_view=notification_view(c,user['id'])
+        own_reviews=[dict(r) for r in c.execute("""SELECT r.application_id,r.body,r.state,r.submitted,r.decided
+            FROM shared_reviews r JOIN project_feedback f ON f.application_id=r.application_id
+            WHERE f.requester_id=?""",(user['id'],))]
+        declaration=c.execute("SELECT siret,insurance_until,submitted FROM trade_declarations WHERE owner_id=?",(user['id'],)).fetchone()
         own_enterprise=c.execute('SELECT id,label,created_at FROM enterprise_accounts WHERE owner_id=?',(user['id'],)).fetchone()
         own_linked_artisans=([dict(r) for r in c.execute('SELECT id,alias,service_trades,service_areas,is_active,created_at FROM enterprise_artisans WHERE enterprise_id=?',(own_enterprise['id'],))]
                               if own_enterprise else [])
     return {'laboratory':True,'user':{'email':user['email'],'name':user['name'],'role':user['role'],'login_alias':user['login_alias']},
             'profile':dict(profile) if profile else None,'beta_interest':dict(interest) if interest else None,
             'own_projects':projects_owned,'own_applications':applications_owned,'own_messages':messages_owned,
+            'notification_view':own_view,'own_shared_reviews':own_reviews,'trade_declaration':dict(declaration) if declaration else None,
             'own_notifications':own_notices,'own_activity':own_activity,'own_saved_searches':own_searches,'own_project_favorites':own_favorites,'own_enterprise':dict(own_enterprise) if own_enterprise else None,
             'own_linked_artisans':own_linked_artisans,'own_drafts':own_drafts,'own_photos':own_photos,'own_reports':own_reports,'own_support':own_support,'own_showcases':own_showcases,'own_feedback':own_feedback}
 
