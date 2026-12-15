@@ -1597,7 +1597,36 @@ async function openChat(n,a,drafts=new Map()){
    const more=button('Résultats plus anciens',()=>search(term,cursor));
    const retrySearch=button('Réessayer la recherche',()=>search(term,cursor));
    more.hidden=retrySearch.hidden=true;
-   const content=el('div',{},form,summary,results,more,retrySearch);
+   const reset=button('Effacer la recherche',()=>{input.value='';invalidate();input.focus()});
+   form.append(reset);
+   const jumpLabel=el('label',{},el('span',{text:'Aller au message'}));
+   const picker=el('select',{},el('option',{value:'',text:'Choisir un résultat'}));
+   jumpLabel.append(picker);jumpLabel.hidden=true;
+   picker.addEventListener('change',()=>{
+    if(!picker.value)return;
+    const target=results.children[Number(picker.value)-1];
+    picker.value='';
+    target?.focus();
+   });
+   function invalidate(){
+    turn++;term='';cursor=null;total=0;
+    clear(results);picker.length=1;
+    more.hidden=retrySearch.hidden=jumpLabel.hidden=true;
+    summary.textContent='';
+   }
+   input.addEventListener('input',invalidate);
+   function highlighted(body,value){
+    const paragraph=el('p',{class:'case-text'});
+    const pattern=new RegExp(value.replace(/[.*+?^\x24{}()|[\]\\]/g,'\\$&'),'giu');
+    let offset=0;
+    for(const match of body.matchAll(pattern)){
+     paragraph.append(body.slice(offset,match.index),el('mark',{text:match[0]}));
+     offset=match.index+match[0].length;
+    }
+    paragraph.append(body.slice(offset));
+    return paragraph;
+   }
+   const content=el('div',{},form,summary,jumpLabel,results,more,retrySearch);
    showDialog('Rechercher dans cet échange',content);
    const dialog=$('#dialog');
    closeSearch=()=>{if(content.isConnected&&dialog.open){dialog.close();clear(content)}};
@@ -1605,21 +1634,27 @@ async function openChat(n,a,drafts=new Map()){
    async function search(value,before){
     const token=++turn;
     term=value;cursor=before;more.hidden=retrySearch.hidden=true;
-    if(!before){clear(results);total=0}
+    if(!before){clear(results);total=0;picker.length=1;jumpLabel.hidden=true}
     summary.textContent='Recherche en cours…';
     const current=()=>valid()&&dialog.open&&content.isConnected&&turn===token;
     try{
      const page=await api('/conversations/'+a.application_id+'/messages/search',{method:'POST',body:{text:value,before_id:before}});
      if(!current())return;
-     for(const message of page.items)results.append(el('article',{class:'item'},
-      el('strong',{text:message.sender_id===actor.id?'Vous':a.peer}),el('p',{class:'case-text',text:message.body}),
-      el('small',{text:new Date(message.created_at).toLocaleString('fr-FR')})));
-     total+=page.items.length;cursor=page.next_before_id;more.hidden=!cursor;
+     for(const message of page.items){
+      const sender=message.sender_id===actor.id?'Vous':a.peer;
+      const date=new Date(message.created_at).toLocaleString('fr-FR');
+      const label=(++total)+' · '+sender+' · '+date;
+      picker.append(el('option',{value:String(total),text:label}));
+      results.append(el('article',{class:'item',tabindex:'-1','aria-label':label},
+       el('strong',{text:sender}),highlighted(message.body,value),
+       el('small',{text:date}),button('Retour aux résultats',()=>jumpLabel.hidden?input.focus():picker.focus())));
+     }
+     jumpLabel.hidden=total<2;cursor=page.next_before_id;more.hidden=!cursor;
      summary.textContent=total?total+' message'+(total>1?'s affichés':' affiché')+' · du plus récent au plus ancien.':'Aucun message trouvé dans cet échange.';
     }catch(error){
      if(!current())return;
      summary.textContent=error.message;
-     if([401,403,404].includes(error.status)){clear(results);return}
+     if([401,403,404].includes(error.status)){invalidate();summary.textContent=error.message;return}
      retrySearch.hidden=false;
     }
    }
