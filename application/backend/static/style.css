@@ -621,3 +621,19 @@ body[data-space=professional] .home-priority .eyebrow{color:#a04608}
 @media(max-width:680px){
  .notification-actions button{width:100%;min-height:44px;scroll-margin-block:80px}
 }
+
+/* Private professional declaration and admin follow-up */
+.registry-panel,.registry-admin,.registry-result,.registry-reminder{min-width:0;overflow-wrap:anywhere}
+.registry-panel>summary,.registry-admin>summary{cursor:pointer;line-height:1.55;font-weight:700;min-height:44px;padding:12px 0}
+.registry-admin{margin:12px 0;border-block:1px solid var(--line);padding-bottom:4px}
+.registry-admin[open]{padding-bottom:16px}
+.registry-admin label{display:grid;gap:6px;max-width:28rem}
+.registry-admin button{margin:12px 8px 0 0}
+.registry-result,.registry-reminder{margin:16px 0;padding:16px;border:1px solid var(--line);border-radius:14px;background:#f7f8ff;color:var(--ink)}
+.registry-facts p,.registry-reminder p{margin:6px 0;line-height:1.55;font-size:14px}
+.registry-facts strong,.registry-reminder{color:#754100}
+.registry-reminder:not([hidden]){display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:#fff6e8;border-color:#ecd8b7}
+.registry-result button{margin-top:12px}
+.registry-panel button,.registry-admin button{white-space:normal;max-width:100%;min-height:44px}
+.registry-panel summary:focus-visible,.registry-admin summary:focus-visible,.registry-result:focus{outline:3px solid var(--violet);outline-offset:3px}
+@media(max-width:540px){.registry-panel button,.registry-admin button,.registry-reminder button{width:100%;margin-right:0}.registry-panel input,.registry-admin select{width:100%;min-width:0;box-sizing:border-box;font-size:16px}}

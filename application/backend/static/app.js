@@ -82,7 +82,9 @@ async function go(v,options={}){
   const application=applicationId&&document.getElementById('application-'+applicationId);
   const returning=options.returnProjectId&&['projects','favorites'].includes(v);
   const row=returning&&document.getElementById('listed-project-'+options.returnProjectId);
-  if(row&&row.querySelector('.project-open')){
+  if(options.focusDeclaration&&$('#trade-declaration')){
+   $('#trade-declaration').open=true;$('#trade-declaration summary').focus();
+  }else if(row&&row.querySelector('.project-open')){
    row.querySelector('h3').after(el('span',{class:'chip violet',text:'Dernier chantier consulté'}));
    row.querySelector('.project-open').focus();
   }else if(returning&&$('#view .project-list')){
@@ -129,7 +131,18 @@ function showDialog(title,content){
 function ask(title,desc,fn,success,onSuccess){
  const body=el('div',{},el('p',{text:desc}),button('Confirmer',async()=>{
   const dialogToken=dialogEpoch,viewToken=renderEpoch;
-  const result=await action(fn,success);
+  if(acting)return;
+  const result=await action(async()=>{
+   try{return await fn()}
+   catch(err){
+    if(!err.stale&&dialogToken===dialogEpoch&&body.isConnected&&$('#dialog').open){
+     let notice=body.querySelector('.action-feedback');
+     if(!notice){notice=el('p',{class:'action-feedback hint',role:'alert'});body.append(notice)}
+     notice.textContent=err.message;
+    }
+    throw err;
+   }
+  },success);
   if(!result)return;
   const dialog=$('#dialog'),sameDialog=dialogToken===dialogEpoch&&dialog.open;
   if(onSuccess&&sameDialog&&viewToken===renderEpoch){
@@ -428,7 +441,8 @@ async function renderProfessionalHome(n){
  const priority=el('section',{class:'home-priority',role:'region','aria-label':'Prochaine action professionnelle'});
  priority.append(el('p',{class:'muted small',text:'Chargement de votre prochaine étape…'}));
  const grid=el('div',{class:'overview-grid'});
- n.append(priority,el('details',{class:'home-overview'},el('summary',{text:'Voir le détail de mon activité'}),grid));
+ const reminder=el('aside',{class:'registry-reminder',hidden:true,'aria-label':'Suivi de la déclaration professionnelle'});
+ n.append(priority,reminder,el('details',{class:'home-overview'},el('summary',{text:'Voir le détail de mon activité'}),grid));
  const snapshot={},quickErrors=new Set();
  const quick=el('section',{class:'pro-quick-overview',role:'region','aria-label':'Raccourcis de suivi professionnel'});
  const quickMetrics=[
@@ -525,6 +539,16 @@ async function renderProfessionalHome(n){
   if(locked)node.append(el('p',{class:'status-note',text:locked+' échange(s) nécessitent une activation de test ou un profil lié actif.'}));
  });
  const profile=section('Profil et accès de test','profile',(data,node)=>{
+  const d=data.declaration;
+  const warnings=[];
+  if(d?.correction)warnings.push('Correction demandée · '+correctionLabels[d.correction]);
+  if(d?.insurance_state==='expired')warnings.push('Échéance d’assurance déclarée dépassée');
+  if(d?.insurance_state==='soon')warnings.push('Échéance d’assurance dans 30 jours ou moins');
+  if(d?.stale)warnings.push('Résultat du registre à actualiser');
+  reminder.hidden=!warnings.length;
+  clear(reminder);
+  if(warnings.length)reminder.append(el('div',{},...warnings.map(text=>el('p',{text}))),
+   button('Voir ma déclaration',()=>go('profile',{focusDeclaration:true})));
   const p=data.profile;
   node.append(el('p',{class:'status-note',text:!p?'Profil à compléter':p.approved?'Profil autorisé pour les tests':'Profil en attente d’examen'}));
   if(p)node.append(el('p',{class:'hint',text:p.subscription_active?'Accès messagerie de test actif, sous réserve de sélection et d’un profil actif.':'Accès messagerie de test inactif. Retrouvez les explications dans vos candidatures.'}));
@@ -1464,7 +1488,22 @@ if(wizardStep===2){form.append(field('Dans quelle commune ?','town','text',{valu
 if(wizardStep===3){const rev=el('div',{class:'review'},el('h3',{text:d.title}),el('dl',{},el('dt',{text:'Travaux concernés'}),el('dd',{text:d.trades.map(x=>trades[x]).join(' · ')}),el('dt',{text:'Commune'}),el('dd',{text:d.town}),el('dt',{text:'Description'}),el('dd',{text:d.description}),el('dt',{text:'Début souhaité'}),el('dd',{text:timingNames[d.timing]||'Date flexible'}),el('dt',{text:'Budget indicatif'}),el('dd',{text:budgetText(d)}),el('dt',{text:'Dimensions indicatives'}),el('dd',{text:dimensionsText(d.dimensions)}),el('dt',{text:'Photos privées'}),el('dd',{text:d.photos.length+' photo(s), partagées après sélection'})));form.append(el('div',{class:'review-edit-actions'},el('p',{class:'small muted',text:'Une information à corriger ? Revenez directement à la section correspondante avant de publier.'}),button('Modifier mes travaux',()=>{wizardStep=1;wizard();focusPageHeading()},'outline'),button('Modifier les détails',()=>{wizardStep=2;wizard();focusPageHeading()},'outline')),rev,el('label',{},el('input',{type:'checkbox',required:true,name:'confirmed'}),'J’ai vérifié ma demande et elle ne contient aucune coordonnée directe.'))}
 form.addEventListener('input',()=>queueDraftAutosave(d,true));form.addEventListener('change',()=>queueDraftAutosave(d,true));
 const foot=el('div',{class:'wizard-footer'},button(wizardStep===1?'Enregistrer mon brouillon':'← Précédent',async()=>{if(wizardStep>1){const saved=await action(saveDraft);if(saved){wizardStep--;wizard();focusPageHeading()}return}const r=await action(saveDraft,'Brouillon enregistré dans votre compte.');if(r){stopDraft();go('projects')}},'outline'),el('button',{class:'primary',type:'submit',text:wizardStep===3?'Publier ma demande →':'Continuer →'}));form.append(foot);form.addEventListener('submit',async e=>{e.preventDefault();if(wizardStep===1&&(!d.trades.length||d.title.trim().length<5||d.description.trim().length<20)){if(!d.trades.length){const picker=form.querySelector('.wizard-trade-picker');if(picker)picker.open=true}msg('Indiquez un titre, décrivez vos travaux et sélectionnez au moins un métier (ou « Je ne sais pas »).','error');return}const r=await action(async()=>{await saveDraft();if(wizardStep===3)return await api('/v4/drafts/'+d.id+'/publish',{method:'POST',body:{version:d.version}});return true});if(r){if(wizardStep===3){UCPAnalytics.track('project_published');stopDraft();await render();msg('Votre demande est publiée dans cet environnement de test.','success')}else{wizardStep++;UCPAnalytics.track('project_step_completed',{step:wizardStep-1});wizard();focusPageHeading()}}})}
-async function renderProfile(n){n.append(button('Poser une question à l’assistant',openGuidedHelp,'link'));n.append(heading('Votre savoir-faire, bien présenté.','Indiquez vos spécialités et vos communes pour recevoir les bonnes demandes.'));const {profile:p}=await api('/my-profile');const selected=p?[p.trade,...p.additional_trades]:[];const form=el('form',{},field('Votre commune principale','town','text',{value:p?.town||'Toulouse',maxlength:90}),field('Autres communes · séparées par des virgules','zones','text',{value:(p?.service_zones||[]).filter(x=>x!==p.town).join(', '),required:false,placeholder:'Blagnac, Colomiers, Balma'}),field('SIREN de test','siren','text',{value:p?.siren||'',maxlength:9,minlength:9,placeholder:'123456782'}),el('p',{class:'hint',text:'Le format du numéro est contrôlé. L’existence de l’entreprise et ses assurances ne sont pas vérifiées.'}),el('h3',{text:'Vos spécialités · 5 maximum'}),tradePicker(selected,v=>{selected.splice(0,selected.length,...v)},true),el('button',{type:'submit',class:'primary',text:'Enregistrer mon profil →'}));form.addEventListener('submit',async e=>{e.preventDefault();if(!selected.length||selected.length>5){msg('Choisissez entre un et cinq métiers.','error');return}const v=formValue(form);const r=await action(()=>api('/profile',{method:'POST',body:{trade:selected[0],additional_trades:selected.slice(1),town:v.town,siren:v.siren,service_zones:v.zones.split(',').map(s=>s.trim()).filter(Boolean)}}),'Profil enregistré. Il doit être examiné par l’administrateur.');if(r)render()});n.append(el('div',{class:'status-note',text:p?(p.approved?'Profil autorisé pour les tests. Aucune certification réelle.':'Profil en attente de revue.'):'Complétez votre profil pour participer aux tests.'}),el('section',{class:'panel'},form));if(p){declarationPanel(n);await renderShowcaseManagement(n)}}
+async function renderProfile(n){n.append(button('Poser une question à l’assistant',openGuidedHelp,'link'));n.append(heading('Votre savoir-faire, bien présenté.','Indiquez vos spécialités et vos communes pour recevoir les bonnes demandes.'));const {profile:p,declaration}=await api('/my-profile');const selected=p?[p.trade,...p.additional_trades]:[];const form=el('form',{},field('Votre commune principale','town','text',{value:p?.town||'Toulouse',maxlength:90}),field('Autres communes · séparées par des virgules','zones','text',{value:(p?.service_zones||[]).filter(x=>x!==p.town).join(', '),required:false,placeholder:'Blagnac, Colomiers, Balma'}),field('SIREN de test','siren','text',{value:p?.siren||'',maxlength:9,minlength:9,placeholder:'123456782'}),el('p',{class:'hint',text:'Le format du numéro est contrôlé. L’existence de l’entreprise et ses assurances ne sont pas vérifiées.'}),el('h3',{text:'Vos spécialités · 5 maximum'}),tradePicker(selected,v=>{selected.splice(0,selected.length,...v)},true),el('button',{type:'submit',class:'primary',text:'Enregistrer mon profil →'}));form.addEventListener('submit',async e=>{e.preventDefault();if(!selected.length||selected.length>5){msg('Choisissez entre un et cinq métiers.','error');return}const v=formValue(form);
+ const body={trade:selected[0],additional_trades:selected.slice(1),town:v.town.trim(),siren:v.siren,service_zones:v.zones.split(',').map(s=>s.trim()).filter(Boolean)};
+ const save=()=>api('/profile',{method:'POST',body});
+ if(p){
+  const area=z=>z.trim().toLocaleLowerCase('fr');
+  const key=values=>JSON.stringify([...new Set(values)].sort());
+  if(body.siren===p.siren&&body.trade===p.trade&&area(body.town)===area(p.town)
+     &&key(body.additional_trades)===key(p.additional_trades||[])
+     &&key([body.town,...body.service_zones].map(area))===key([p.town,...(p.service_zones||[])].map(area))){
+   msg('Aucun changement. Vos accès et vos candidatures sont conservés.','success');return;
+  }
+  const warning='Une modification du profil impose un nouvel examen. Les candidatures en attente seront refusées. L’accès aux échanges et le siège artisan du gestionnaire seront désactivés.'
+    +(body.siren!==p.siren?' Le changement de SIREN effacera la déclaration SIRET et son contrôle.':'');
+  ask('Modifier votre profil professionnel ?',warning,save,'Profil enregistré. Un nouvel examen est nécessaire.');return;
+ }
+ const r=await action(save,'Profil enregistré. Il doit être examiné par l’administrateur.');if(r)render()});n.append(el('div',{class:'status-note',text:p?(p.approved?'Profil autorisé pour les tests. Aucune certification réelle.':'Profil en attente de revue.'):'Complétez votre profil pour participer aux tests.'}),el('section',{class:'panel'},form));if(p){declarationPanel(n,declaration);await renderShowcaseManagement(n)}}
 async function renderApplications(n,{applicationId,memberId,fromNotice,applicationFilters}={}){
  const epoch=renderEpoch;
  n.append(heading('Vos candidatures.','Suivez vos réponses et les possibilités d’échange pour chaque projet.'));
@@ -2015,7 +2054,7 @@ function notificationDestination(eventType,role){
  const professionalApplications=['application_accepted','application_rejected','project_closed','project_cancelled','project_suspended','project_resumed','project_updated','project_intake_paused','project_intake_resumed'];
  const chat=['new_message','linked_conversation_paused','linked_conversation_changed'];
  const assistance=['support_resolved','report_resolved'];
- const professionalProfile=['profile_test_authorized','profile_review_required','profile_test_suspended','test_access_activated','test_access_revoked'];
+ const professionalProfile=['declaration_siret','declaration_insurance','declaration_both','declaration_clear','profile_test_authorized','profile_review_required','profile_test_suspended','test_access_activated','test_access_revoked'];
  const enterprise=['team_requested','team_removed','team_granted','linked_profile_paused','linked_profile_resumed'];
  if(role==='requester'&&requesterProjects.includes(eventType))return {view:'projects',label:'Voir mes projets'};
  if(role==='professional'&&professionalApplications.includes(eventType))return {view:'applications',label:'Voir mes candidatures'};
@@ -2062,10 +2101,11 @@ function notificationShortcut(note){
  const applicationId=destination.view==='applications'?positiveId(note.target_application_id):null;
  const reply=destination.view==='support'&&positiveId(note.id);
  const review=projectId&&['review_published','review_rejected'].includes(note.event_type);
- const label=review?'Voir mon avis':reply?'Lire la réponse':projectId?'Voir la candidature du projet':applicationId?'Voir cette candidature':conversationId?'Ouvrir la conversation':destination.label;
+ const label=note.event_type?.startsWith('declaration_')?'Voir ma déclaration':review?'Voir mon avis':reply?'Lire la réponse':projectId?'Voir la candidature du projet':applicationId?'Voir cette candidature':conversationId?'Ouvrir la conversation':destination.label;
  return button(label,()=>{
   if(renderEpoch!==epoch||appState.user!==actor)return;
   if(reply)openNotificationReply(note);
+  else if(note.event_type?.startsWith('declaration_')&&actor.role==='professional')go('profile',{focusDeclaration:true});
   else if(projectId)projectDetail({id:projectId},review?{focusFeedback:true}:{candidateId:note.entity_id});
   else go(destination.view,{conversationId,applicationId,fromNotice:true});
  },'outline');
@@ -2194,14 +2234,20 @@ function betaAdminOverview(m,queue){
  return panelNode;
 }
 function betaAdminQueue(queue){
- const box=panel('Autorisation des profils professionnels','Toutes les opérations nécessitent une confirmation. Aucun contrôle officiel ni paiement réel.');
+ const box=panel('Autorisation des profils professionnels','Les autorisations de test sont indépendantes du résultat du registre. Aucun paiement réel.');
  box.classList.add('beta-admin-queue');
- const states=[['all','Tous'],['review','À examiner'],['activation','Accès à activer'],['active','Accès actifs']];
+ const states=[['all','Tous'],['review','À examiner'],['activation','Accès à activer'],['active','Accès actifs'],['registry','Registre à examiner'],['insurance','Échéances proches ou dépassées'],['correct','Corrections demandées']];
  const controls=el('div',{class:'beta-admin-filters',role:'group','aria-label':'Filtrer les autorisations de test'});
  const list=el('div',{class:'beta-admin-profile-list'}),summary=el('p',{class:'mini','aria-live':'polite'});
  let selected='all';
  function draw(){
-  const items=queue.filter(p=>selected==='all'||betaProfileStatus(p)===selected);
+  const items=queue.filter(p=>{
+   const d=p.declaration;
+   if(selected==='correct')return !!d?.correction;
+   if(selected==='insurance')return ['soon','expired'].includes(d?.insurance_state);
+   if(selected==='registry')return !!d&&(d.stale||d.last_failure||d.result!=='active');
+   return selected==='all'||betaProfileStatus(p)===selected;
+  });
   for(const item of controls.querySelectorAll('button'))item.setAttribute('aria-pressed',String(item.dataset.filter===selected));
   summary.textContent=items.length+' profil(s) affiché(s) sur '+queue.length+'.';
   clear(list);
@@ -2217,7 +2263,7 @@ function betaAdminQueue(queue){
     'Cette suspension désactive l’autorisation professionnelle de test et les conversations de « '+p.name+' ». Les données existantes ne sont pas supprimées. Il faudra de nouveau autoriser le profil avant de réactiver son accès.',
     ()=>api('/admin/professionals/'+p.id+'/suspend',{method:'POST'}),
     'Profil suspendu en préproduction.'),'outline'));
-   list.append(el('div',{class:'item beta-admin-profile'},name,meta,
+   list.append(el('div',{class:'item beta-admin-profile'},name,meta,declarationAdmin(p),
     el('div',{class:'beta-admin-profile-actions'},...controls)));
   }
  }
@@ -2310,30 +2356,100 @@ function teamPanel(target,data,team){
  target.append(manage);
 }
 
-async function declarationPanel(n){
- const panelNode=el('details',{class:'panel'},el('summary',{text:'SIRET et échéance d’assurance'}));
- n.append(panelNode);
- const content=el('div');panelNode.append(content);
- panelNode.addEventListener('toggle',async()=>{
-  if(!panelNode.open||content.childElementCount)return;
-  const data=await action(()=>api('/trade-declaration'));
-  if(!data||!panelNode.isConnected)return;
-  const d=data.declaration;
-  const f=el('form',{},field('SIRET fictif · 14 chiffres','siret','text',{minlength:14,maxlength:14,value:d?.siret||''}),
-   field('Fin de validité déclarée (facultatif)','insurance_until','date',{required:false,value:d?.insurance_until||''}),
-   el('button',{class:'primary',type:'submit',text:'Enregistrer la déclaration'}));
-  const status=el('p',{role:'status'});
-  function paint(date){
-   const today=new Date().toLocaleDateString('sv-SE',{timeZone:'Europe/Paris'});
-   status.textContent=!date?'Échéance non renseignée.':date<today?'Échéance dépassée. Actualisez votre déclaration.':'Échéance déclarée le '+date.split('-').reverse().join('/')+'.';
-  }
-  paint(d?.insurance_until);
-  content.append(el('p',{text:'Informations privées de test. Seuls la clé standard et le lien avec votre SIREN sont contrôlés. Aucun justificatif ni registre officiel n’est vérifié.'}),status,f);
-  f.addEventListener('submit',async e=>{
-   e.preventDefault();const body=formValue(f);
-   if(await action(()=>api('/trade-declaration',{method:'POST',body}),'Déclaration enregistrée.'))paint(body.insurance_until);
+const registryLabels={
+ active:'Établissement actif dans le registre',
+ closed:'Établissement fermé dans le registre',
+ ceased:'Unité légale cessée dans le registre',
+ restricted:'Diffusion limitée ou non précisée. Vérification manuelle nécessaire.',
+ not_found:'Aucun résultat public. Cela ne prouve pas une fermeture.',
+ inconclusive:'Résultat insuffisant pour identifier cet établissement.'
+};
+const correctionLabels={siret:'SIRET',insurance:'échéance d’assurance',both:'SIRET et échéance d’assurance'};
+function declarationFacts(d){
+ if(!d)return el('p',{class:'small muted',text:'Aucune déclaration enregistrée.'});
+ const note=el('div',{class:'registry-facts'});
+ const date=t=>new Date(t*1000).toLocaleString('fr-FR');
+ if(d.correction)note.append(el('strong',{text:'Correction demandée · '+correctionLabels[d.correction]}));
+ if(d.last_failure)note.append(el('p',{class:'hint',text:'Service indisponible le '+date(d.last_failure)+'. Réessayez plus tard.'}));
+ if(d.checked){
+  note.append(el('p',{text:(d.last_failure?'Dernier résultat connu · ':'')+(registryLabels[d.result]||registryLabels.inconclusive)}),
+   el('p',{class:'small muted',text:'API Recherche d’entreprises · '+date(d.checked)+(d.stale?' · Plus de 30 jours, à actualiser.':'')}));
+ }else note.append(el('p',{class:'small muted',text:'Aucun résultat de registre disponible.'}));
+ const label={missing:'Échéance d’assurance non renseignée',expired:'Échéance d’assurance dépassée',soon:'Échéance d’assurance dans 30 jours ou moins',declared:'Échéance d’assurance déclarée'};
+ note.append(el('p',{text:(label[d.insurance_state]||label.missing)+(d.insurance_until?' · '+d.insurance_until.split('-').reverse().join('/'):'')}));
+ return note;
+}
+function declarationPanel(n,initial){
+ const title=el('summary',{text:'SIRET et échéance d’assurance'});
+ const panelNode=el('details',{class:'panel registry-panel',id:'trade-declaration'},title);
+ const content=el('div');
+ panelNode.append(content);n.append(panelNode);
+ function paint(d){
+  clear(content);
+  title.textContent='SIRET et échéance d’assurance'+(d?.correction?' · Correction demandée':d?.insurance_state==='expired'?' · Échéance dépassée':d?.insurance_state==='soon'?' · Échéance proche':'');
+  if(d?.correction)panelNode.open=true;
+  const f=el('form',{},field('SIRET de test · 14 chiffres','siret','text',{minlength:14,maxlength:14,value:d?.siret||''}),
+   field('Fin de validité déclarée (facultatif)','insurance_until','date',{required:false,value:d?.insurance_until||''}));
+  const number=f.querySelector('[name=siret]'),insurance=f.querySelector('[name=insurance_until]');
+  number.inputMode='numeric';number.pattern='[0-9]{14}';
+  const save=el('button',{class:'primary',type:'submit',text:'Enregistrer la déclaration'});
+  const notice=el('p',{class:'hint',role:'status',tabindex:'-1'});
+  f.append(save);
+  content.append(el('p',{class:'hint',text:'Données fictives uniquement. L’enregistrement contrôle la clé du SIRET et sa concordance avec votre SIREN, sans envoi externe.'}),
+   f,notice);
+  const check=button('Consulter le registre public',()=>{
+   if(check.disabled||!d)return;
+   ask('Consulter le registre public ?','Seul le SIRET '+d.siret+' sera envoyé à l’API Recherche d’entreprises de l’État. Le statut daté restera accessible à votre compte et à l’administration UCP. Aucun justificatif ne sera envoyé.',
+    async()=>{
+     const result=await api('/trade-declaration/check',{method:'POST',body:{siret:d.siret,consent:true}});
+     if(panelNode.isConnected&&f.isConnected){
+      if(number.value===d.siret&&insurance.value===(d.insurance_until||''))paint(result.declaration);
+      else notice.textContent='Résultat enregistré pour la déclaration précédente. Votre nouvelle saisie est conservée.';
+     }
+     return result;
+    },'',()=>{if(panelNode.isConnected)panelNode.querySelector('.registry-result').focus()});
   });
- });
+  const result=el('div',{class:'registry-result',tabindex:'-1'},el('h4',{text:d?'Déclaration enregistrée · '+d.siret:'Consultation facultative'}),declarationFacts(d),check,
+   el('p',{class:'small muted',text:'Un établissement actif ne prouve ni votre lien avec l’entreprise ni la validité de votre assurance. Aucun badge ni droit supplémentaire n’est attribué.'}));
+  content.append(result);
+  function changed(){
+   const dirty=!d||number.value!==d.siret||insurance.value!==(d.insurance_until||'');
+   check.disabled=dirty;
+   notice.textContent=dirty?'Enregistrez la déclaration avant de consulter le registre.':'';
+  }
+  f.addEventListener('input',changed);changed();
+  f.addEventListener('submit',async e=>{
+   e.preventDefault();if(acting)return;
+   const body={...formValue(f),revision:d?.revision||''};
+   number.disabled=insurance.disabled=save.disabled=check.disabled=true;
+   const result=await action(()=>api('/trade-declaration',{method:'POST',body}),'Déclaration enregistrée.');
+   if(!panelNode.isConnected)return;
+   if(result){paint(result.declaration);panelNode.querySelector('.registry-result').focus()}
+   else{
+    number.disabled=insurance.disabled=save.disabled=false;changed();
+    notice.textContent=$('#alert').textContent||'Enregistrement non confirmé. Votre saisie est conservée.';
+   }
+  });
+ }
+ paint(initial);
+}
+function declarationAdmin(p){
+ const d=p.declaration;
+ if(!d)return el('p',{class:'small muted',text:'SIRET non déclaré'});
+ const box=el('details',{class:'registry-admin'},el('summary',{text:'SIRET '+d.siret+(d.correction?' · Correction demandée':'')}),
+  declarationFacts(d),el('p',{class:'small muted',text:'Aucune assurance ni identité certifiée. Les autorisations de test restent indépendantes.'}));
+ const reason=field('Correction à demander','reason','select',{options:{siret:'SIRET',insurance:'Échéance d’assurance',both:'Les deux informations'}});
+ const choice=reason.querySelector('select');
+ function decide(key){
+  const cancel=key==='clear';
+  ask(cancel?'Lever la demande de correction ?':'Demander une correction ?',
+   p.name+' · '+(cancel?'La demande sera levée.':'Élément à revoir : '+correctionLabels[key]+'.')+' Le professionnel recevra une notification interne.',
+   ()=>api('/admin/professionals/'+p.id+'/declaration',{method:'POST',body:{revision:d.revision,reason:key}}),
+   'Notification interne enregistrée.');
+ }
+ box.append(reason,button('Demander une correction',()=>decide(choice.value)));
+ if(d.correction)box.append(button('Lever la demande',()=>decide('clear'),'link'));
+ return box;
 }
 
 function shareReview(section,feedback){
@@ -2609,7 +2725,7 @@ async function renderPersonalData(target){
   }));
   const log=panel('Mes actions de démonstration','Journal limité à vos 50 événements les plus récents ; aucune activité d’un autre compte.');
   if(!data.activity.length)log.append(el('p',{class:'empty',text:'Pas encore d’événement suivi.'}));
-  const eventLabel={session_removed:'Autres sessions déconnectées',password_changed:'Mot de passe modifié',password_recovered:'Accès récupéré par code',recovery_created:'Code de secours créé',recovery_revoked:'Code de secours révoqué',team_granted:'Lecture des missions accordée',team_removed:'Accès salarié retiré',team_invited:'Invitation créée',team_requested:'Accès demandé',review_submitted:'Avis soumis',review_withdrawn:'Avis retiré',trade_declared:'Déclaration professionnelle enregistrée'};
+  const eventLabel={registry_active:'Consultation du registre · établissement actif',registry_closed:'Consultation du registre · établissement fermé',registry_unavailable:'Registre indisponible',registry_not_found:'Aucun résultat public',registry_restricted:'Diffusion limitée',registry_ceased:'Entreprise cessée',registry_inconclusive:'Résultat inconclusif',session_removed:'Autres sessions déconnectées',password_changed:'Mot de passe modifié',password_recovered:'Accès récupéré par code',recovery_created:'Code de secours créé',recovery_revoked:'Code de secours révoqué',team_granted:'Lecture des missions accordée',team_removed:'Accès salarié retiré',team_invited:'Invitation créée',team_requested:'Accès demandé',review_submitted:'Avis soumis',review_withdrawn:'Avis retiré',trade_declared:'Déclaration professionnelle enregistrée'};
   for(const event of data.activity)log.append(el('p',{class:'mini',text:new Date(event.created_at).toLocaleString('fr-FR')+' · '+(eventLabel[event.action]||event.action+' · '+event.target_type+' #'+event.target_id)}));
   box.append(button('Télécharger mon export JSON local',async()=>{
     const epoch=renderEpoch;
@@ -2672,6 +2788,7 @@ $('#dialog-close').addEventListener('click',()=>$('#dialog').close());
 $('#release-notes').addEventListener('click',()=>{
  const details=el('div',{class:'release-notes-dialog'},
   el('p',{text:'Mise à jour du 15 décembre 2026 · Bêta privée'}),
+  el('p',{text:'Dans Mon profil, consultez le statut public du SIRET de test après confirmation. Les corrections demandées par l’administration figurent dans Notifications.'}),
   el('ul',{},
    el('li',{text:'Dans Mon compte, créez un code de secours à usage unique et conservez-le hors de votre appareil. Si vous oubliez votre mot de passe, choisissez « Récupérer l’accès à mon compte » à la connexion.'}),
    el('li',{text:'Consultez les sessions ouvertes et déconnectez un navigateur précis. L’export des messages et photos se charge uniquement à votre demande.'}),

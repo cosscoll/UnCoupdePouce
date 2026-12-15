@@ -22,6 +22,7 @@ ROOT = Path(__file__).parent
 import sys
 sys.path.insert(0, str(ROOT))
 from demo_access import DEMO_ROLES
+import trade_registry
 from hosting import Hosting, database_url
 from project_budget import Budget, MAX_BUDGET
 from project_dimensions import MeasuredBudget
@@ -264,6 +265,11 @@ def session_csrf(session_token, csrf_seed):
     return hmac.new(session_token.encode(), b'ucp:csrf:v1:' + csrf_seed.encode(), 'sha256').hexdigest()
 
 NOTIFICATION_TYPES = {
+    'declaration_siret': 'Vérifiez votre SIRET dans Mon profil. Une correction a été demandée.',
+    'declaration_insurance': 'Vérifiez la date de fin de votre assurance dans Mon profil.',
+    'declaration_both': 'Vérifiez votre SIRET et votre échéance d’assurance dans Mon profil.',
+    'declaration_clear': 'La demande de correction a été levée. Cela ne vaut pas certification.',
+
     'session_removed':'Une ou plusieurs autres sessions ont été déconnectées depuis Mon compte.',
     'recovery_created': 'Un code de secours a été créé. Si vous ne reconnaissez pas cette action, modifiez votre mot de passe.',
     'recovery_revoked': 'Votre code de secours a été révoqué.',
@@ -310,7 +316,7 @@ NOTICE_TOPICS = {
                  'project_intake_paused','project_intake_resumed'),
     'messages': ('new_message','linked_conversation_paused','linked_conversation_changed'),
     'support': ('support_resolved','report_resolved'),
-    'account': ('session_removed','recovery_created','recovery_revoked','password_recovered','password_changed','team_requested','team_removed','team_granted','review_published','review_rejected','profile_test_authorized','profile_review_required','profile_test_suspended',
+    'account': ('declaration_siret','declaration_insurance','declaration_both','declaration_clear','session_removed','recovery_created','recovery_revoked','password_recovered','password_changed','team_requested','team_removed','team_granted','review_published','review_rejected','profile_test_authorized','profile_review_required','profile_test_suspended',
                 'test_access_activated','test_access_revoked','account_suspended','account_restored',
                 'linked_profile_paused','linked_profile_resumed'),
 }
@@ -1033,9 +1039,15 @@ def save_profile(body:Profile,user=Depends(require('professional'))):
         if trade!=body.trade and trade not in secondary: secondary.append(trade)
     if len(secondary)>4:error(422,'Maximum 5 métiers avec métier principal')
     with authenticated_db(user,write=True) as c:
+        previous=c.execute('''SELECT approved,subscription_active,trade,town,siren,service_areas,service_trades
+                              FROM profiles WHERE user_id=?''',(user['id'],)).fetchone()
+        if previous and previous['siren']==body.siren and previous['trade']==body.trade:
+            old_zones=json.loads(previous['service_areas'] or '[]') or [previous['town']]
+            old_trades=json.loads(previous['service_trades'] or '[]')
+            if (previous['town'].casefold()==body.town.strip().casefold()
+                    and {z.strip().casefold() for z in old_zones}==seen and set(old_trades)==set(secondary)):
+                return {'ok':True,'unchanged':True,'approved':bool(previous['approved'])}
         c.execute('DELETE FROM trade_declarations WHERE owner_id=? AND substr(siret,1,9)<>?',(user['id'],body.siren))
-        # A test-authorized profile must lose approval when its scope changes.
-        previous=c.execute('SELECT approved,subscription_active FROM profiles WHERE user_id=?',(user['id'],)).fetchone()
         c.execute('''INSERT INTO profiles(user_id,trade,town,siren,service_areas,service_trades,approved,subscription_active)
                VALUES(?,?,?,?,?,?,0,0) ON CONFLICT(user_id) DO UPDATE SET
                trade=excluded.trade,town=excluded.town,siren=excluded.siren,service_areas=excluded.service_areas,
@@ -1065,12 +1077,13 @@ def record_interest(body:BetaInterest,user=Depends(require('professional'))):
 def my_profile(user=Depends(require('professional'))):
     with authenticated_db(user,write=False) as c:
         p=c.execute('SELECT trade,town,siren,service_areas,service_trades,approved,subscription_active FROM profiles WHERE user_id=?',(user['id'],)).fetchone()
+        declaration=trade_registry.describe(trade_registry.lookup(c,user['id'])) if p else None
         b=c.execute('SELECT wants_interview,consent_at FROM beta_interest WHERE user_id=?',(user['id'],)).fetchone()
     profile=dict(p) if p else None
     if profile:
         profile['service_zones']=json.loads(profile.pop('service_areas') or '[]')
         profile['additional_trades']=json.loads(profile.pop('service_trades') or '[]')
-    return {'profile':profile,'beta':dict(b) if b else None}
+    return {'profile':profile,'beta':dict(b) if b else None,'declaration':declaration}
 
 @app.post('/api/projects',status_code=201)
 def create_project(body:Project,user=Depends(require('requester'))):
@@ -1579,7 +1592,8 @@ def account_export(user=Depends(get_user)):
         own_reviews=[dict(r) for r in c.execute("""SELECT r.application_id,r.body,r.state,r.submitted,r.decided
             FROM shared_reviews r JOIN project_feedback f ON f.application_id=r.application_id
             WHERE f.requester_id=?""",(user['id'],))]
-        declaration=c.execute("SELECT siret,insurance_until,submitted FROM trade_declarations WHERE owner_id=?",(user['id'],)).fetchone()
+        declaration=trade_registry.describe(trade_registry.lookup(c,user['id']))
+        if declaration:declaration.pop('revision',None)
         own_enterprise=c.execute('SELECT id,label,created_at FROM enterprise_accounts WHERE owner_id=?',(user['id'],)).fetchone()
         own_linked_artisans=([dict(r) for r in c.execute('SELECT id,alias,service_trades,service_areas,is_active,created_at FROM enterprise_artisans WHERE enterprise_id=?',(own_enterprise['id'],))]
                               if own_enterprise else [])
@@ -1639,7 +1653,12 @@ def admin_queue(user=Depends(require('admin'))):
            profiles.approved,profiles.subscription_active,beta_interest.wants_interview,
            beta_interest.consent_at FROM profiles JOIN users ON profiles.user_id=users.id
            LEFT JOIN beta_interest ON beta_interest.user_id=users.id ORDER BY users.id''').fetchall()
-    return {'items':[dict(x) for x in items]}
+        records=c.execute("""SELECT d.owner_id,d.siret,d.insurance_until,d.submitted,
+             r.revision,r.result,r.checked,r.last_failure,r.correction,r.requested
+             FROM trade_declarations d JOIN registry_checks r ON r.owner_id=d.owner_id
+             JOIN profiles p ON p.user_id=d.owner_id AND p.siren=substr(d.siret,1,9)""").fetchall()
+        details={r['owner_id']:trade_registry.describe(r) for r in records}
+    return {'items':[dict(x)|{'declaration':details.get(x['id'])} for x in items]}
 
 @app.post('/api/admin/professionals/{uid}/approve')
 def approve(uid:int,user=Depends(require('admin'))):
@@ -1832,16 +1851,17 @@ def install_reviews():
             siret TEXT NOT NULL, insurance_until TEXT, submitted TEXT NOT NULL);
         """)
 
+    trade_registry.setup(sys.modules[__name__])
+
 class TradeDeclaration(BaseModel):
+    revision: str | None = Field(default=None,max_length=32)
     siret: str = Field(pattern=r'^[0-9]{14}$')
     insurance_until: str = Field(default='',max_length=10)
 
 @app.get('/api/trade-declaration')
 def trade_declaration(user=Depends(require('professional'))):
     with authenticated_db(user) as c:
-        row=c.execute("""SELECT d.siret,d.insurance_until,d.submitted FROM trade_declarations d
-            JOIN profiles p ON p.user_id=d.owner_id WHERE d.owner_id=? AND substr(d.siret,1,9)=p.siren""",(user['id'],)).fetchone()
-        return {'declaration':dict(row) if row else None}
+        return {'declaration':trade_registry.describe(trade_registry.lookup(c,user['id']))}
 
 @app.post('/api/trade-declaration')
 def save_declaration(body:TradeDeclaration,user=Depends(require('professional'))):
@@ -1855,12 +1875,30 @@ def save_declaration(body:TradeDeclaration,user=Depends(require('professional'))
     with authenticated_db(user,write=True) as c:
         if not c.execute("SELECT 1 FROM profiles WHERE user_id=? AND siren=?",(user['id'],body.siret[:9])).fetchone():
             error(409,'Enregistrez d’abord le profil avec le SIREN correspondant.')
-        c.execute('DELETE FROM trade_declarations WHERE owner_id=?',(user['id'],))
-        c.execute('INSERT INTO trade_declarations(owner_id,siret,insurance_until,submitted) VALUES(?,?,?,?)',
-                  (user['id'],body.siret,body.insurance_until,now()))
+        uid=user['id']
+        previous=trade_registry.lookup(c,uid)
+        if previous and previous['siret']==body.siret and previous['insurance_until']==body.insurance_until:
+            return {'ok':True,'declaration':trade_registry.describe(previous)}
+        if body.revision is not None and body.revision!=(previous['revision'] if previous else ''):
+            error(409,'Déclaration modifiée ailleurs. Actualisez le profil avant de recommencer.')
+        same_siret=bool(previous and previous['siret']==body.siret)
+        same_insurance=bool(previous and previous['insurance_until']==body.insurance_until)
+        if same_siret:
+            c.execute('UPDATE trade_declarations SET insurance_until=?,submitted=? WHERE owner_id=?',
+                      (body.insurance_until,now(),uid))
+        else:
+            c.execute('DELETE FROM trade_declarations WHERE owner_id=?',(uid,))
+            c.execute('INSERT INTO trade_declarations(owner_id,siret,insurance_until,submitted) VALUES(?,?,?,?)',
+                      (uid,body.siret,body.insurance_until,now()))
+            trade_registry.renew(c,uid)
+        pending=previous['correction'] if previous else None
+        remaining=('siret' if same_siret and pending in ('siret','both') else
+                   'insurance' if same_insurance and pending in ('insurance','both') else None)
+        c.execute('UPDATE registry_checks SET revision=?,correction=?,requested=?,request_id=NULL WHERE owner_id=?',
+                  (secrets.token_hex(16),remaining,previous['requested'] if remaining else None,uid))
         c.execute('INSERT INTO audit(actor_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)',
                   (user['id'],'trade_declared','user',user['id'],now()))
-        return {'ok':True}
+        return {'ok':True,'declaration':trade_registry.describe(trade_registry.lookup(c,uid))}
 
 class ReviewDraft(BaseModel):
     comment: str = Field(min_length=20,max_length=500)
@@ -1964,6 +2002,7 @@ with initialization:
     install_project_feedback(sys.modules[__name__])
     install_team()
     install_reviews()
+    trade_registry.install(sys.modules[__name__])
     # Optional, one-time fictional seed under the initialization lock.
     if HOSTING.staging and os.getenv('UCP_DEMO_SEED_PASSWORD'):
         with connect() as c:

@@ -2318,8 +2318,8 @@ test('beta feedback preserves form contents after a server error',async()=>{
 test('UX release: clearly labelled 2026-12-15 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
  assert.match(html,/Accès et notifications · 15 décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-acces-20261215'));
- assert.ok(html.includes('/assets/style.css?v=ucp-notifications-20261201'));
+ assert.ok(html.includes('/assets/app.js?v=ucp-registre-20261215'));
+ assert.ok(html.includes('/assets/style.css?v=ucp-registre-20261215'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
  }
@@ -3361,5 +3361,44 @@ test('session management offers only remote sessions and asks before revoking on
   assert.ok(!x.calls.some(c=>c.url===url));
   savedButton(w,'Confirmer','#dialog').click();await tick();
   assert.equal(x.calls.filter(c=>c.url===url).length,1);
+ }finally{x.close()}
+});
+
+test('registry lookup requires a saved declaration and explicit confirmation',async()=>{
+ const check='/api/trade-declaration/check';
+ const declaration={siret:'12345678200010',insurance_until:'2020-01-01',insurance_state:'expired'};
+ const x=await boot({'/api/session':savedProSession,['POST '+check]:{declaration:{...declaration,checked:1700000000,result:'active'}}});
+ try{
+  const w=x.w,d=w.document;
+  w.declarationPanel(d.querySelector('#view'),declaration);
+  const scope='#trade-declaration',control=()=>savedButton(w,'Consulter le registre public',scope);
+  assert.match(d.querySelector(scope).textContent,/Échéance dépassée/);
+  input(w,scope+' input[name=siret]','12345678200028');
+  assert.equal(control().disabled,true);
+  input(w,scope+' input[name=siret]',declaration.siret);
+  control().click();
+  assert.ok(!x.calls.some(c=>c.url===check));
+  savedButton(w,'Confirmer','#dialog').click();await tick();
+  assert.deepEqual(x.calls.find(c=>c.url===check).body,{siret:declaration.siret,consent:true});
+  assert.match(d.querySelector(scope).textContent,/Établissement actif dans le registre/);
+  assert.equal(d.querySelector('#dialog').open,false);
+ }finally{x.close()}
+});
+
+test('admin can distinguish insurance alerts from pending corrections without changing rights',async()=>{
+ const x=await boot();
+ try{
+  const w=x.w,d=w.document;
+  const profile={trade:'plomberie',town:'Toulouse',approved:true,subscription_active:true};
+  const queue=w.betaAdminQueue([
+   {...profile,id:1,name:'Atelier A',declaration:{insurance_state:'expired',siret:'12345678200010'}},
+   {...profile,id:2,name:'Atelier B',declaration:{insurance_state:'declared',siret:'12345678200028',correction:'siret'}}]);
+  d.querySelector('#view').append(queue);
+  savedButton(w,'Échéances proches ou dépassées','.beta-admin-filters').click();
+  assert.match(queue.querySelector('.beta-admin-profile-list').textContent,/Atelier A/);
+  assert.doesNotMatch(queue.querySelector('.beta-admin-profile-list').textContent,/Atelier B/);
+  savedButton(w,'Corrections demandées','.beta-admin-filters').click();
+  assert.match(queue.querySelector('.beta-admin-profile-list').textContent,/Atelier B/);
+  assert.ok(!x.calls.some(c=>c.method==='POST'));
  }finally{x.close()}
 });
