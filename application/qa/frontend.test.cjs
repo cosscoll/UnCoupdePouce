@@ -1107,12 +1107,24 @@ test('declared showcase editor preserves a conflicting form and sends the correc
 });
 test('candidate comparison loads the two authorized showcases and renders declarations as text',async()=>{
  const x=await boot({'/api/projects/5/applications/31/showcase':{intro:'<script>never()</script>',works:[],profile_name:'Pro un'},'/api/projects/5/applications/32/showcase':{intro:'Présentation de l’équipe liée.',works:[{title:'Exemple fictif',description:'<img src=x onerror=never()>',trade:'peinture',year:2024}],profile_name:'Équipe liée'}});try{
-  const box=x.w.document.querySelector('#view');x.w.renderCandidateCards(box,[{id:31,professional_name:'Pro un',status:'pending',trade:'plomberie',town:'Toulouse'},{id:32,professional_name:'Gestionnaire',linked_artisan_alias:'Équipe liée',status:'pending',trade:'peinture',town:'Toulouse'}],5);
+  const box=x.w.document.querySelector('#view');x.w.renderCandidateCards(box,[{id:31,professional_name:'Pro un',status:'pending',trade:'plomberie',service_zones:[' TOULOUSE '],town:'Toulouse'},{id:32,professional_name:'Gestionnaire',linked_artisan_alias:'Équipe liée',status:'pending',trade:'peinture',town:'Toulouse'}],5,false,true,'Cuisine',false,{town:'Toulouse',trades:['plomberie','peinture']});
   assert.equal(x.calls.some(c=>c.url.endsWith('/showcase')),false);
   for(const c of box.querySelectorAll('.candidate-choice input')){c.checked=true;c.dispatchEvent(new x.w.Event('change'))}
   [...box.querySelectorAll('button')].find(b=>b.textContent==='Comparer les profils sélectionnés').click();await tick();
   const dialog=x.w.document.querySelector('#dialog');assert.match(dialog.textContent,/Présentation de l’équipe liée/);assert.match(dialog.textContent,/<script>never/);assert.equal(dialog.querySelector('script,img'),null);
   assert.equal(dialog.querySelectorAll('.comparison-card').length,2);assert.match(dialog.textContent,/Réalisations déclarées/);
+  const picker=dialog.querySelector('[name=comparison_criterion]');
+  const change=value=>{picker.value=value;picker.dispatchEvent(new x.w.Event('change'))};
+  change('1');
+  const current=()=>dialog.querySelector('.candidate-comparison:not([hidden])');
+  assert.match(current().firstElementChild.textContent,/Commune déclarée/);
+  assert.match(current().lastElementChild.textContent,/À confirmer avec le professionnel/);
+  assert.match(current().textContent,/Métiers à confirmer/);
+  change('2');assert.match(current().textContent,/<script>never/);assert.equal(current().querySelector('script'),null);
+  change('3');assert.match(current().lastElementChild.textContent,/Exemple fictif/);
+  change('4');assert.equal(current().children.length,2);
+  change('0');assert.equal(current().querySelectorAll('button.primary').length,2);
+  assert.equal(x.calls.filter(c=>c.url.endsWith('/showcase')).length,2);
  }finally{x.close()}
 });
 test('showcase editor limits works to six and supports explicit clearing without erasing the private legal profile',async()=>{
