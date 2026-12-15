@@ -245,6 +245,12 @@ def session_csrf(session_token, csrf_seed):
     return hmac.new(session_token.encode(), b'ucp:csrf:v1:' + csrf_seed.encode(), 'sha256').hexdigest()
 
 NOTIFICATION_TYPES = {
+    'team_requested': 'Un compte demande à rejoindre votre équipe. Confirmez son identité dans Entreprise.',
+    'team_removed': 'Votre accès au profil lié a été retiré.',
+    'team_granted': 'Vos missions sont disponibles dans Entreprise.',
+    'review_published': 'Votre avis de test a été publié dans le comparatif.',
+    'review_rejected': 'Votre avis de test a été écarté par la modération.',
+
     'new_application': 'Une candidature a été reçue sur votre projet fictif.',
     'application_accepted': 'Votre candidature de test a été acceptée.',
     'application_rejected': 'Une de vos candidatures de test a été refusée.',
@@ -279,7 +285,7 @@ NOTICE_TOPICS = {
                  'project_intake_paused','project_intake_resumed'),
     'messages': ('new_message','linked_conversation_paused','linked_conversation_changed'),
     'support': ('support_resolved','report_resolved'),
-    'account': ('profile_test_authorized','profile_review_required','profile_test_suspended',
+    'account': ('team_requested','team_removed','team_granted','review_published','review_rejected','profile_test_authorized','profile_review_required','profile_test_suspended',
                 'test_access_activated','test_access_revoked','account_suspended','account_restored',
                 'linked_profile_paused','linked_profile_resumed'),
 }
@@ -658,6 +664,7 @@ def set_linked_artisan_active(linked_id:int,body:dict,user=Depends(require('prof
         selected=c.execute("SELECT a.id,p.requester_id FROM applications a JOIN projects p ON p.id=a.project_id WHERE a.linked_profile_id=? AND a.status='accepted' AND p.status!='closed'",(linked_id,)).fetchall()
         c.execute('UPDATE enterprise_artisans SET is_active=? WHERE id=?',(int(body['active']),linked_id))
         if not body['active']:
+            remove_access(c,linked_id,user['id'])
             c.execute("UPDATE applications SET status='withdrawn' WHERE linked_profile_id=? AND status='pending'",(linked_id,))
             for application in pending:queue_notice(c,application['requester_id'],'application_withdrawn',application['id'])
         queue_notice(c,user['id'],'linked_profile_resumed' if body['active'] else 'linked_profile_paused',linked_id)
@@ -1247,6 +1254,9 @@ def get_applications(project_id:int,user=Depends(require('requester'))):
                          {'trades':list(dict.fromkeys(scope)),'service_zones':zones,'submitted_at':row['created_at'],
                           'verification_status':'test_authorized' if authorized else 'test_unavailable',
                           'eligible_for_selection':authorized and row['status']=='pending' and pr['status']=='open' and not pr['hidden'] and not pr['suspended']})
+            if authorized and not pr['hidden'] and not pr['suspended']:
+                reviews=candidate_reviews(c,row['id'])
+                if reviews:item['shared_reviews']=reviews
             items.append(restrict_public_fields(item,{'professional_name':'Profil professionnel','trade':'Métier non affiché',
                 'town':'Commune non affichée','linked_artisan_alias':'Profil lié','trades':None,'service_zones':None}))
     return {'items':items}
@@ -1558,6 +1568,226 @@ def service_worker():
     return FileResponse(ROOT/'static'/'ucp-sw.js',media_type='application/javascript',
                         headers={'Service-Worker-Allowed':'/'})
 
+# Each grant delegates a single linked profile, never the owner's session.
+def install_team():
+    with connect() as c:
+        c.executescript("""
+        CREATE TABLE IF NOT EXISTS team_access(
+            linked_id BIGINT PRIMARY KEY REFERENCES enterprise_artisans(id) ON DELETE CASCADE,
+            invitation TEXT UNIQUE, expires BIGINT NOT NULL,
+            member_id BIGINT REFERENCES users(id) ON DELETE CASCADE,
+            confirmed INTEGER NOT NULL DEFAULT 0, version TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS team_access_member ON team_access(member_id);
+        """)
+
+def team_audit(c, actor, event, linked):
+    c.execute("INSERT INTO audit(actor_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
+              (actor,event,'linked_artisan',linked,now()))
+
+def remove_access(c, linked_id, actor):
+    grant=c.execute("SELECT member_id FROM team_access WHERE linked_id=?",(linked_id,)).fetchone()
+    if grant:
+        c.execute("DELETE FROM team_access WHERE linked_id=?",(linked_id,))
+        if grant['member_id']:
+            queue_notice(c,grant['member_id'],'team_removed',linked_id)
+        team_audit(c,actor,'team_removed',linked_id)
+
+class TeamCode(BaseModel):
+    code: str = Field(pattern=r'^[A-Za-z0-9_-]{32}$')
+
+class TeamDecision(BaseModel):
+    operation: Literal['invite','confirm','remove']
+    version: str = Field(default='',max_length=40)
+
+@app.get('/api/team')
+def team_status(user=Depends(require('professional'))):
+    with authenticated_db(user) as c:
+        grants=c.execute("""SELECT g.linked_id,g.version,g.confirmed,g.expires,u.name AS member
+            FROM team_access g JOIN enterprise_artisans l ON l.id=g.linked_id
+            JOIN enterprise_accounts e ON e.id=l.enterprise_id LEFT JOIN users u ON u.id=g.member_id
+            WHERE e.owner_id=?""",(user['id'],)).fetchall()
+        assignments=c.execute("""SELECT l.id,l.alias,e.label,g.confirmed,substr(g.version,1,8) AS reference
+            FROM team_access g JOIN enterprise_artisans l ON l.id=g.linked_id
+            JOIN enterprise_accounts e ON e.id=l.enterprise_id
+            JOIN users u ON u.id=e.owner_id JOIN profiles f ON f.user_id=e.owner_id
+            WHERE g.member_id=? AND l.is_active=1 AND u.suspended=0 AND f.approved=1""",(user['id'],)).fetchall()
+        items=[]
+        for row in assignments:
+            jobs=[]
+            if row['confirmed']:
+                records=c.execute("""SELECT p.title,p.town,a.status FROM applications a
+                    JOIN projects p ON p.id=a.project_id JOIN users r ON r.id=p.requester_id
+                    JOIN enterprise_artisans l ON l.id=a.linked_profile_id
+                    JOIN enterprise_accounts e ON e.id=l.enterprise_id AND e.owner_id=a.professional_id
+                    WHERE a.linked_profile_id=? AND a.status IN ('pending','accepted')
+                    AND p.hidden=0 AND p.suspended=0 AND p.status!='closed' AND r.suspended=0
+                    ORDER BY a.id DESC""",(row['id'],)).fetchall()
+                jobs=[restrict_public_fields(dict(j),{'title':'Chantier','town':'Commune masquée'}) for j in records]
+            items.append(dict(row)|{'jobs':jobs})
+        return {'grants':[dict(g)|{'expired':not g['member'] and g['expires']<=int(time.time())} for g in grants],
+                'assignments':items}
+
+@app.post('/api/team/join')
+def team_join(body:TeamCode,user=Depends(require('professional'))):
+    with authenticated_db(user,write=True) as c:
+        digest=hashlib.sha256(body.code.encode()).hexdigest()
+        row=c.execute("""SELECT g.linked_id,e.owner_id FROM team_access g
+            JOIN enterprise_artisans l ON l.id=g.linked_id JOIN enterprise_accounts e ON e.id=l.enterprise_id
+            JOIN users u ON u.id=e.owner_id JOIN profiles f ON f.user_id=e.owner_id
+            WHERE g.invitation=? AND g.expires>? AND g.member_id IS NULL AND l.is_active=1
+            AND u.suspended=0 AND f.approved=1""",(digest,int(time.time()))).fetchone()
+        if not row or row['owner_id']==user['id']:error(409,'Invitation indisponible ou expirée.')
+        c.execute("UPDATE team_access SET invitation=NULL,member_id=?,version=? WHERE linked_id=?",
+                  (user['id'],secrets.token_hex(12),row['linked_id']))
+        queue_notice(c,row['owner_id'],'team_requested',row['linked_id'])
+        team_audit(c,user['id'],'team_requested',row['linked_id'])
+        return {'ok':True}
+
+@app.post('/api/team/{linked_id}')
+def team_change(linked_id:int,body:TeamDecision,user=Depends(require('professional'))):
+    with authenticated_db(user,write=True) as c:
+        row=c.execute("""SELECT l.is_active,f.approved,g.version,g.member_id,g.confirmed,g.expires
+            FROM enterprise_artisans l JOIN enterprise_accounts e ON e.id=l.enterprise_id
+            LEFT JOIN profiles f ON f.user_id=e.owner_id LEFT JOIN team_access g ON g.linked_id=l.id
+            WHERE l.id=? AND e.owner_id=?""",(linked_id,user['id'])).fetchone()
+        if not row:error(404,'Profil inaccessible.')
+        if (row['version'] or '')!=body.version:error(409,'Accès modifié. Actualisez la page.')
+        if body.operation=='remove' and row['version']:
+            remove_access(c,linked_id,user['id'])
+            return {'ok':True}
+        if not row['approved'] or not row['is_active']:error(403,'Profil inactif ou non autorisé.')
+        if body.operation=='invite' and not row['member_id'] and (not row['version'] or row['expires']<=int(time.time())):
+            code=secrets.token_urlsafe(24)
+            c.execute("DELETE FROM team_access WHERE linked_id=?",(linked_id,))
+            c.execute("INSERT INTO team_access(linked_id,invitation,expires,version) VALUES(?,?,?,?)",
+                      (linked_id,hashlib.sha256(code.encode()).hexdigest(),int(time.time())+86400,secrets.token_hex(12)))
+            team_audit(c,user['id'],'team_invited',linked_id)
+            return {'code':code}
+        if body.operation=='confirm' and row['member_id'] and not row['confirmed']:
+            c.execute("UPDATE team_access SET confirmed=1,version=? WHERE linked_id=?",(secrets.token_hex(12),linked_id))
+            queue_notice(c,row['member_id'],'team_granted',linked_id)
+            team_audit(c,user['id'],'team_granted',linked_id)
+            return {'ok':True}
+        error(409,'Cette action n’est plus disponible.')
+
+def install_reviews():
+    with connect() as c:
+        c.executescript("""
+        CREATE TABLE IF NOT EXISTS shared_reviews(
+            application_id BIGINT PRIMARY KEY REFERENCES project_feedback(application_id) ON DELETE CASCADE,
+            body TEXT NOT NULL, state TEXT NOT NULL, submitted TEXT NOT NULL, decided TEXT);
+        CREATE TABLE IF NOT EXISTS trade_declarations(
+            owner_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            siret TEXT NOT NULL, insurance_until TEXT, submitted TEXT NOT NULL);
+        """)
+
+class TradeDeclaration(BaseModel):
+    siret: str = Field(pattern=r'^[0-9]{14}$')
+    insurance_until: str = Field(default='',max_length=10)
+
+@app.get('/api/trade-declaration')
+def trade_declaration(user=Depends(require('professional'))):
+    with authenticated_db(user) as c:
+        row=c.execute("""SELECT d.siret,d.insurance_until,d.submitted FROM trade_declarations d
+            JOIN profiles p ON p.user_id=d.owner_id WHERE d.owner_id=? AND substr(d.siret,1,9)=p.siren""",(user['id'],)).fetchone()
+        return {'declaration':dict(row) if row else None}
+
+@app.post('/api/trade-declaration')
+def save_declaration(body:TradeDeclaration,user=Depends(require('professional'))):
+    digits=[int(n) for n in body.siret]
+    if not any(digits) or sum(n if i%2 else 2*n-(9 if n>4 else 0) for i,n in enumerate(digits))%10:
+        error(422,'Clé de contrôle du SIRET incorrecte.')
+    if body.insurance_until:
+        try:date=datetime.strptime(body.insurance_until,'%Y-%m-%d')
+        except ValueError:error(422,'Date incorrecte.')
+        if date.date().isoformat()!=body.insurance_until:error(422,'Date incorrecte.')
+    with authenticated_db(user,write=True) as c:
+        if not c.execute("SELECT 1 FROM profiles WHERE user_id=? AND siren=?",(user['id'],body.siret[:9])).fetchone():
+            error(409,'Enregistrez d’abord le profil avec le SIREN correspondant.')
+        c.execute('DELETE FROM trade_declarations WHERE owner_id=?',(user['id'],))
+        c.execute('INSERT INTO trade_declarations(owner_id,siret,insurance_until,submitted) VALUES(?,?,?,?)',
+                  (user['id'],body.siret,body.insurance_until,now()))
+        c.execute('INSERT INTO audit(actor_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)',
+                  (user['id'],'trade_declared','user',user['id'],now()))
+        return {'ok':True}
+
+class ReviewDraft(BaseModel):
+    comment: str = Field(min_length=20,max_length=500)
+    consent: Literal[True]
+
+REVIEW_SCOPE=""" FROM shared_reviews r JOIN project_feedback f ON f.application_id=r.application_id
+    JOIN projects p ON p.id=f.project_id JOIN applications a ON a.id=f.application_id
+    JOIN users author ON author.id=f.requester_id JOIN users pro ON pro.id=f.professional_id
+    WHERE a.project_id=p.id AND p.requester_id=f.requester_id AND a.professional_id=f.professional_id
+    AND a.status='accepted' AND p.status='closed' AND p.hidden=0 AND p.cancelled=0 AND p.suspended=0
+    AND author.suspended=0 AND pro.suspended=0 AND f.collaboration_confirmed=1 """
+
+@app.get('/api/shared-reviews/{aid}')
+def review_status(aid:int,user=Depends(require('requester'))):
+    with authenticated_db(user) as c:
+        row=c.execute("""SELECT r.state,r.body FROM project_feedback f LEFT JOIN shared_reviews r
+            ON r.application_id=f.application_id WHERE f.application_id=? AND f.requester_id=?""",(aid,user['id'])).fetchone()
+        if not row:error(404,'Retour inconnu.')
+        return dict(row)
+
+@app.post('/api/shared-reviews/{aid}')
+def propose_review(aid:int,body:ReviewDraft,user=Depends(require('requester'))):
+    try:comment=precontact_safe(' '.join(body.comment.split()))
+    except ValueError:error(422,'Retirez les coordonnées de votre avis.')
+    if len(comment)<20:error(422,'Ajoutez des précisions à votre avis.')
+    with authenticated_db(user,write=True) as c:
+        if not c.execute('SELECT 1 FROM project_feedback WHERE application_id=? AND requester_id=?',(aid,user['id'])).fetchone():
+            error(404,'Retour inconnu.')
+        if c.execute('SELECT 1 FROM shared_reviews WHERE application_id=?',(aid,)).fetchone():
+            error(409,'Un avis a déjà été proposé.')
+        c.execute("INSERT INTO shared_reviews(application_id,body,state,submitted) VALUES(?,?,'pending',?)",(aid,comment,now()))
+        if not c.execute('SELECT 1'+REVIEW_SCOPE+' AND r.application_id=?',(aid,)).fetchone():
+            error(409,'Projet non éligible.')
+        review_event(c,user['id'],'review_submitted',aid)
+        return {'ok':True}
+
+def review_event(c,actor,event,aid):
+    c.execute("INSERT INTO audit(actor_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)",
+              (actor,event,'application',aid,now()))
+
+@app.post('/api/shared-reviews/{aid}/withdraw')
+def withdraw_review(aid:int,user=Depends(require('requester'))):
+    with authenticated_db(user,write=True) as c:
+        change=c.execute("""UPDATE shared_reviews SET state='withdrawn',body='',decided=? WHERE application_id=?
+            AND state IN ('pending','published') AND application_id IN
+            (SELECT application_id FROM project_feedback WHERE requester_id=?)""",(now(),aid,user['id']))
+        if not change.rowcount:error(409,'Avis non disponible.')
+        review_event(c,user['id'],'review_withdrawn',aid)
+        return {'ok':True}
+
+@app.get('/api/moderation/reviews')
+def review_queue(user=Depends(require('admin'))):
+    with authenticated_db(user) as c:
+        rows=c.execute("SELECT r.application_id,r.body,r.state,f.rating"+REVIEW_SCOPE+
+                       " AND r.state IN ('pending','published') ORDER BY r.state,r.submitted").fetchall()
+        return {'items':[dict(r) for r in rows]}
+
+@app.post('/api/moderation/reviews/{aid}/{decision}')
+def decide_review(aid:int,decision:Literal['publish','reject'],user=Depends(require('admin'))):
+    with authenticated_db(user,write=True) as c:
+        row=c.execute('SELECT r.state,f.requester_id'+REVIEW_SCOPE+' AND r.application_id=?',(aid,)).fetchone()
+        if not row or not (row['state']=='pending' or (row['state']=='published' and decision=='reject')):
+            error(409,'Avis non disponible.')
+        state='published' if decision=='publish' else 'rejected'
+        c.execute('UPDATE shared_reviews SET state=?,decided=? WHERE application_id=?',(state,now(),aid))
+        queue_notice(c,row['requester_id'],'review_'+state,aid)
+        review_event(c,user['id'],'review_'+state,aid)
+        return {'ok':True}
+
+def candidate_reviews(c,aid):
+    rows=c.execute('SELECT f.rating,r.body,r.decided'+REVIEW_SCOPE+"""
+        AND r.state='published' AND EXISTS (SELECT 1 FROM applications current_app
+            WHERE current_app.id=? AND current_app.professional_id=f.professional_id
+            AND COALESCE(current_app.linked_profile_id,0)=COALESCE(a.linked_profile_id,0))
+        ORDER BY r.decided DESC LIMIT 5""",(aid,)).fetchall()
+    return [dict(r) for r in rows]
+
+
 from features_v4 import install
 from support_cases import install as install_support
 from professional_showcase import install as install_showcase
@@ -1581,6 +1811,8 @@ with initialization:
     install_demo_access(sys.modules[__name__])
     install_project_intake(sys.modules[__name__])
     install_project_feedback(sys.modules[__name__])
+    install_team()
+    install_reviews()
     # Optional, one-time fictional seed under the initialization lock.
     if HOSTING.staging and os.getenv('UCP_DEMO_SEED_PASSWORD'):
         with connect() as c:
