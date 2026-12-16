@@ -302,7 +302,8 @@ def install(m):
                         (report['target_id'],body.before_id)).fetchall()
                     if len(rows)>20:context['next_before_id']=rows[19]['id']
                     rows=list(reversed(rows[:20]))
-                context['messages']=[dict(r) for r in rows]
+                context['messages']=(m.chat_photos.decorate(c,rows) if report['kind']=='message'
+                                     else [dict(r) for r in rows])
             c.execute('INSERT INTO admin_decisions(actor_id,kind,target_id,reason,created_at) VALUES(?,?,?,?,?)',
                       (user['id'],'review_report',id,body.reason,now()))
             audit(c,user,'review_report','report',id)

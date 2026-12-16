@@ -24,6 +24,7 @@ sys.path.insert(0, str(ROOT))
 from demo_access import DEMO_ROLES
 import trade_registry
 import insurance_proof
+import chat_photos
 import subscriptions
 from hosting import Hosting, database_url
 from project_budget import Budget, MAX_BUDGET
@@ -159,6 +160,7 @@ def init_db():
           CREATE INDEX IF NOT EXISTS idx_messages_app ON messages(application_id);
         ''')
         c.executescript(subscriptions.SCHEMA)
+        c.executescript(chat_photos.SCHEMA)
         cols=[r['name'] for r in c.execute('PRAGMA table_info(profiles)').fetchall()]
         if 'service_areas' not in cols:
             c.execute("ALTER TABLE profiles ADD COLUMN service_areas TEXT NOT NULL DEFAULT '[]'")
@@ -581,6 +583,7 @@ class Project(MeasuredBudget):
         return v
 
 class Message(BaseModel):
+    photo: str | None = Field(default=None,min_length=8,max_length=4000000)
     body: str = Field(min_length=1,max_length=2000)
 
 class EditProject(MeasuredBudget):
@@ -1524,7 +1527,7 @@ def read_messages(aid:int,user=Depends(get_user),
         query='SELECT id,sender_id,body,created_at FROM messages WHERE application_id=?'
         if before_id is not None and after_id is not None:error(422,'Choisissez un seul sens de lecture.')
         if limit is None and before_id is None and after_id is None:
-            return {'items':[dict(row) for row in c.execute(query+' ORDER BY id',(aid,))]}
+            return {'items':chat_photos.decorate(c,c.execute(query+' ORDER BY id',(aid,)))}
         size=limit or 40
         params=[aid]
         if before_id is not None:
@@ -1537,7 +1540,8 @@ def read_messages(aid:int,user=Depends(get_user),
         rows=c.execute(query+' ORDER BY id '+order+' LIMIT ?',(*params,size+1)).fetchall()
         page=rows[:size]
         if after_id is None:page.reverse()
-        return {'items':[dict(row) for row in page],
+        hidden=chat_photos.hidden_ids(c,aid) if after_id is not None else []
+        return {'items':chat_photos.decorate(c,page),**({'hidden_photos':hidden} if hidden else {}),
                 'next_before_id':page[0]['id'] if after_id is None and len(rows)>size else None,
                 'more_recent':after_id is not None and len(rows)>size}
 
@@ -1559,7 +1563,7 @@ def search_messages(aid:int,body:MessageSearch,user=Depends(get_user)):
             query+=' AND id<?'
             params.append(body.before_id)
         rows=c.execute(query+' ORDER BY id DESC LIMIT 21',params).fetchall()
-        return {'items':[dict(row) for row in rows[:20]],
+        return {'items':chat_photos.decorate(c,rows[:20]),
                 'next_before_id':rows[19]['id'] if len(rows)>20 else None}
 
 @app.post('/api/conversations/{aid}/messages',status_code=201)
@@ -1568,7 +1572,10 @@ def send_message(aid:int,body:Message,request:Request,user=Depends(get_user)):
     if key is not None and not re.fullmatch(r'[A-Za-z0-9_-]{16,128}',key):error(422,'Clé de réessai invalide')
     content=body.body.strip()
     if not content:error(422,'Le message ne peut pas être vide')
-    digest=hashlib.sha256(content.encode()).hexdigest()
+    if body.photo is not None and not key:error(422,'Identifiant d’envoi requis pour une photo.')
+    photo=chat_photos.prepare(sys.modules[__name__],user,aid,body.photo)
+    payload=content.encode() if photo is None else b'photo:'+hashlib.sha256(content.encode()).digest()+body.photo.encode()
+    digest=hashlib.sha256(payload).hexdigest()
     with authenticated_db(user,write=True) as c:
         row=check_conversation(c,aid,user['id'])
         if key:
@@ -1580,6 +1587,11 @@ def send_message(aid:int,body:Message,request:Request,user=Depends(get_user)):
                 return {'id':previous['message_id'],'ok':True}
         cur=c.execute('INSERT INTO messages(application_id,sender_id,body,created_at) VALUES(?,?,?,?)',
                       (aid,user['id'],content,now()))
+        if photo is not None:
+            count=c.execute('''SELECT COUNT(*) FROM messages x JOIN chat_photos p ON p.message_id=x.id
+                WHERE x.application_id=? AND x.sender_id=?''',(aid,user['id'])).fetchone()[0]
+            if count>=20:error(409,'Limite de 20 photos par participant atteinte pour cet échange de test.')
+            c.execute('INSERT INTO chat_photos(message_id,photo) VALUES(?,?)',(cur.lastrowid,photo))
         if key:
             c.execute('INSERT INTO message_retries VALUES(?,?,?,?,?)',(aid,user['id'],key,cur.lastrowid,digest))
         other_id=row['requester_id'] if row['professional_id']==user['id'] else row['professional_id']
@@ -2100,6 +2112,7 @@ with initialization:
     install_reviews()
     trade_registry.install(sys.modules[__name__])
     insurance_proof.install(sys.modules[__name__])
+    chat_photos.install(sys.modules[__name__])
     subscriptions.install(sys.modules[__name__])
     # Optional, one-time fictional seed under the initialization lock.
     if HOSTING.staging and os.getenv('UCP_DEMO_SEED_PASSWORD'):

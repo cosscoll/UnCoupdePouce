@@ -668,3 +668,9 @@ body[data-space=professional] .home-priority .eyebrow{color:#a04608}
 .proof-form .proof-check input {flex:0 0 1.15rem;width:1.15rem;height:1.15rem;min-height:0;margin:.22rem 0 0}
 .proof-form input[type=file] {max-width:100%;min-width:0}
 .proof-mention {background:#eef3f8;color:#213b56;padding:.85rem 1rem;border-radius:.75rem;font-size:.92rem;line-height:1.5}
+.chat-attachments {min-width:0}
+.chat-attachments button {margin:0 .5rem .3rem 0}
+.chat-preview img {display:block;max-width:100%;max-height:140px;border-radius:.7rem;margin:.5rem 0}
+.chat-photo img {display:block;width:auto;max-width:100%;max-height:60vh;object-fit:contain;border-radius:.6rem;margin:.6rem 0}
+.chat-photo button {white-space:normal;min-height:44px;margin:.3rem 0}
+.chat-photo .outline {background:#fff;color:#16483d;border-color:#78998e}

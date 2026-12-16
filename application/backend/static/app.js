@@ -1682,6 +1682,38 @@ async function renderConversations(n,{conversationId,returnApplicationId,applica
  filter.addEventListener('input',draw);draw();
  if(requested)select(requested);
 }
+function privatePhotoControl(message,path,moderation=false){
+ if(!message.photo_state)return null;
+ if(message.photo_state==='hidden')return el('p',{class:'small',text:'Photo masquée par la modération.'});
+ const box=el('div',{class:'chat-photo','data-chat-photo':message.id});
+ const content=el('div',{'aria-live':'polite'});
+ let sequence=0;
+ const label=moderation?'Examiner la photo signalée':'Afficher la photo';
+ const toggle=button(label,async()=>{
+  const token=++sequence;
+  if(content.children.length){
+   clear(content);toggle.textContent=label;toggle.setAttribute('aria-expanded','false');return;
+  }
+  toggle.textContent='Fermer la photo';toggle.setAttribute('aria-expanded','true');
+  content.append(el('span',{text:'Chargement…'}));
+  try{
+   const data=await api(path+'/'+message.id+'/photo',{method:'POST'});
+   if(token!==sequence||!box.isConnected||(moderation&&!$('#dialog').open))return;
+   const picture=el('img',{alt:'Photo jointe au message '+message.id,src:'data:image/jpeg;base64,'+data.image});
+   clear(content).append(picture);
+   if(moderation)content.append(button('Masquer pour les deux participants',()=>adminDecision('Masquer la photo du message #'+message.id,path+'/'+message.id+'/hide',true,'Motif interne · le texte restera visible et le signalement restera ouvert.')));
+   else content.append(button('Signaler cette photo',()=>report('message',message.id),'link'));
+  }catch(error){
+   if(token!==sequence||error.stale||!box.isConnected)return;
+   clear(content).append(el('p',{role:'alert',text:error.message}));
+  }
+ },'outline');
+ toggle.setAttribute('aria-expanded','false');
+ box.hidePhoto=()=>{++sequence;clear(box).append(el('p',{class:'small',text:'Photo masquée par la modération.'}))};
+ box.append(toggle,content);
+ return box;
+}
+
 async function openChat(n,a,drafts=new Map()){
   const epoch=++chatEpoch;clearInterval(chatTimer);chatTimer=null;clear(n);
   const actor=appState.user,session=appState.csrf;
@@ -1763,7 +1795,7 @@ async function openChat(n,a,drafts=new Map()){
       const label=(++total)+' · '+sender+' · '+date;
       picker.append(el('option',{value:String(total),text:label}));
       results.append(el('article',{class:'item',tabindex:'-1','aria-label':label},
-       el('strong',{text:sender}),highlighted(message.body,value),
+       el('strong',{text:sender}),highlighted(message.body,value),privatePhotoControl(message,'/conversations/'+a.application_id+'/messages'),
        el('small',{text:date}),button('Retour aux résultats',()=>jumpLabel.hidden?input.focus():picker.focus())));
      }
      jumpLabel.hidden=total<2;cursor=page.next_before_id;more.hidden=!cursor;
@@ -1777,14 +1809,64 @@ async function openChat(n,a,drafts=new Map()){
    }
    form.addEventListener('submit',e=>{e.preventDefault();if(input.value.trim())search(input.value.trim(),null)});
   }
-  n.append(button('Rechercher dans cet échange',searchHistory,'outline'));
+  async function gallery(){
+   const content=el('div',{},el('p',{role:'status',text:'Chargement des photos…'}));
+   const dialog=$('#dialog');
+   showDialog('Photos de l’échange',content);
+   closeSearch=()=>{if(content.isConnected&&dialog.open){dialog.close();clear(content)}};
+   dialog.addEventListener('close',()=>clear(content),{once:true});
+   const path='/conversations/'+a.application_id;
+   const current=()=>valid()&&dialog.open&&content.isConnected;
+   try{
+    const page=await api(path+'/photos');
+    if(!current())return;
+    clear(content);
+    if(!page.items.length)content.append(el('p',{text:'Aucune photo disponible dans cet échange.'}));
+    for(const m of page.items)content.append(el('article',{class:'item'},
+     el('strong',{text:(m.sender_id===actor.id?'Vous':a.peer)+' · '+new Date(m.created_at).toLocaleString('fr-FR')}),
+     el('p',{class:'case-text',text:m.body}),privatePhotoControl(m,path+'/messages')));
+   }catch(error){
+    if(current()&&!error.stale)clear(content).append(el('p',{role:'alert',text:error.message}));
+   }
+  }
+  n.append(button('Rechercher dans cet échange',searchHistory,'outline'),button('Photos de l’échange',gallery));
   const log=el('div',{class:'chat-log','aria-live':'polite','aria-label':'Messages'});
   const input=field('Votre message','body','textarea',{maxlength:2000});
   const textarea=input.querySelector('textarea');
   const send=el('button',{type:'submit',class:'primary',text:'Envoyer le message →',disabled:true});
   const help=el('p',{class:'hint',text:'Votre message est privé. L’envoi ne sera pas relancé automatiquement si la connexion échoue.'});
   const sendStatus=el('p',{class:'chat-send-status small',role:'status','aria-live':'polite'});
-  const form=el('form',{class:'chat-compose'},input,help,sendStatus,send);
+  const picker=el('input',{type:'file',accept:'image/jpeg,image/png','aria-label':'Joindre une photo',hidden:true});
+  const attach=button('Joindre une photo',()=>picker.click());
+  const remove=button('Retirer la photo',()=>{selectPhoto(null);picker.value=''},'link');
+  const preview=el('div',{class:'chat-preview'});
+  const attachments=el('div',{class:'chat-attachments'},picker,attach,remove,preview,
+   el('p',{class:'hint',text:'Photo fictive uniquement · JPEG ou PNG · 3 Mo et 12 mégapixels maximum. Ajoutez un message pour décrire la photo. Limite de 20 photos par personne dans cet échange.'}));
+  let photo=null,photoType='image/jpeg',reading=false,generation=0;
+  function paintPhoto(){
+   clear(preview);remove.hidden=!photo&&!reading;
+   if(photo)preview.append(el('img',{src:'data:'+photoType+';base64,'+photo,alt:'Photo à envoyer'}));
+   attach.textContent=photo?'Remplacer la photo':'Joindre une photo';
+  }
+  function selectPhoto(value){
+   ++generation;reading=false;photo=value;pending=null;sendStatus.textContent='';
+   paintPhoto();remember();updateSend();
+  }
+  picker.addEventListener('change',()=>{
+   const file=picker.files[0];if(!file||sending||blocked)return;
+   picker.value='';selectPhoto(null);
+   if(file.size>3000000||!file.size||!['image/jpeg','image/png'].includes(file.type)){
+    sendStatus.textContent='Choisissez un JPEG ou un PNG de 3 Mo maximum.';return;
+   }
+   photoType=file.type;
+   const turn=++generation;
+   const reader=new FileReader();
+   reading=true;sendStatus.textContent='Lecture de la photo…';paintPhoto();updateSend();
+   reader.onload=()=>{if(valid()&&turn===generation)selectPhoto(reader.result.split(',')[1])};
+   reader.onerror=()=>{if(valid()&&turn===generation){reading=false;sendStatus.textContent='Lecture impossible.';paintPhoto();updateSend()}};
+   reader.readAsDataURL(file);
+  });
+  const form=el('form',{class:'chat-compose'},input,attachments,help,sendStatus,send);
   const status=el('p',{class:'status-note chat-status',role:'status',hidden:true});
   const retry=button('Réessayer de charger les messages',()=>refresh());retry.hidden=true;
   const older=button('Afficher les messages précédents',()=>refresh(true));older.hidden=true;
@@ -1803,15 +1885,17 @@ async function openChat(n,a,drafts=new Map()){
   textarea.value=draft?.text||'';
   if(draft)sendStatus.textContent='Brouillon retrouvé dans cette conversation.';
   let pending=draft?.pending||null,busy=false,blocked=true,timer=null,sending=false;
+  photo=draft?.photo||null;photoType=draft?.photoType||'image/jpeg';paintPhoto();attach.disabled=true;
   let before=null,latest=null;
   function remember(){
-   if(textarea.value)drafts.set(a.application_id,{text:textarea.value,pending});
+   if(textarea.value||photo)drafts.set(a.application_id,{text:textarea.value,pending,photo,photoType});
    else drafts.delete(a.application_id);
   }
   function updateSend(){
    if(!valid())return;
    const text=textarea.value.trim();
-   send.disabled=blocked||sending||acting||text.length===0||textarea.value.length>2000;
+   attach.disabled=blocked||sending||reading;remove.disabled=sending;
+   send.disabled=blocked||sending||reading||acting||text.length===0||textarea.value.length>2000;
    send.textContent=pending&&pending.body===text?'Réessayer l’envoi →':'Envoyer le message →';
   }
   textarea.addEventListener('input',()=>{
@@ -1821,7 +1905,7 @@ async function openChat(n,a,drafts=new Map()){
   function stop(){if(timer)clearInterval(timer);if(chatTimer===timer)chatTimer=null;timer=null}
   function poll(){if(!timer&&valid()){timer=setInterval(()=>{if(!valid()||!document.contains(n))stop();else if(!document.hidden)refresh()},7000);chatTimer=timer}}
   function bubble(x){
-   return el('div',{class:'bubble '+(x.sender_id===actor.id?'mine':'')},el('p',{class:'case-text',text:x.body}),el('time',{text:new Date(x.created_at).toLocaleString('fr-FR',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}),x.id?button('Signaler ce message',()=>report('message',x.id),'link report-message'):null);
+   return el('div',{class:'bubble '+(x.sender_id===actor.id?'mine':'')},el('p',{class:'case-text',text:x.body}),privatePhotoControl(x,'/conversations/'+a.application_id+'/messages'),el('time',{text:new Date(x.created_at).toLocaleString('fr-FR',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}),x.id?button('Signaler ce message',()=>report('message',x.id),'link report-message'):null);
   }
   async function refresh(history=false){
    if(!valid()||busy||(history&&!before))return;
@@ -1830,6 +1914,9 @@ async function openChat(n,a,drafts=new Map()){
    try{
     const r=await api('/conversations/'+a.application_id+'/messages?limit=40'+cursor);
     if(!valid())return;
+    for(const id of r.hidden_photos||[]){
+     if(Number.isSafeInteger(id))for(const box of document.querySelectorAll('[data-chat-photo="'+id+'"]'))box.hidePhoto?.();
+    }
     blocked=false;status.hidden=true;retry.hidden=true;
     const atBottom=nearBottom();
     const first=!latest&&!history;
@@ -1856,18 +1943,18 @@ async function openChat(n,a,drafts=new Map()){
    }finally{busy=false;retry.disabled=older.disabled=newer.disabled=false;updateSend()}
   }
   form.addEventListener('submit',async e=>{
-    e.preventDefault();if(acting||blocked||sending||!valid())return;
+    e.preventDefault();if(acting||blocked||sending||reading||!valid())return;
     const body=textarea.value.trim();if(!body||body.length>2000)return;
     if(!pending||pending.body!==body)pending={body,key:crypto.randomUUID()};
     remember();sending=true;sendStatus.textContent='Envoi en cours…';updateSend();
     try{
-     const result=await action(()=>api('/conversations/'+a.application_id+'/messages',{method:'POST',body:{body},idempotencyKey:pending.key}));
+     const result=await action(()=>api('/conversations/'+a.application_id+'/messages',{method:'POST',body:photo?{body,photo}:{body},idempotencyKey:pending.key}));
      if(!valid())return;
      if(result){
-      pending=null;if(textarea.value.trim()===body)form.reset();remember();sendStatus.textContent='Message confirmé par le serveur.';
+      pending=null;photo=null;paintPhoto();if(textarea.value.trim()===body)form.reset();remember();sendStatus.textContent='Message confirmé par le serveur.';
       await refresh();
      }else{
-      sendStatus.textContent='Envoi non confirmé. Vérifiez les messages avant de réessayer ; le même identifiant d’envoi sera réutilisé.';
+      sendStatus.textContent='Envoi non confirmé. '+($('#alert').textContent||'')+' Vérifiez les messages avant de réessayer avec le même identifiant.';
      }
     }finally{
      if(valid()){sending=false;updateSend()}
@@ -2140,7 +2227,7 @@ function reviewReport(report){
       const ctx=data.context;
       if(ctx.project)detail.append(el('h4',{text:ctx.project.title}),el('p',{class:'case-text',text:ctx.project.description}),el('p',{text:ctx.project.town}));
       if(ctx.project?.photos?.length)detail.append(el('p',{class:'hint',text:'Chaque consultation de photo est privée, liée à ce dossier et journalisée.'}),el('div',{class:'row'},...ctx.project.photos.map((id,index)=>el('a',{href:'/api/v4/photos/'+id+'?report_id='+report.id,target:'_blank',rel:'noopener',class:'outline',text:'Consulter la photo privée '+(index+1)}))));
-      for(const m of ctx.messages)detail.append(el('article',{class:'item'},el('h4',{text:m.sender_name+' · message #'+m.id}),el('p',{class:'case-text',text:m.body}),el('time',{class:'small muted',text:new Date(m.created_at).toLocaleString('fr-FR')})));
+      for(const m of ctx.messages)detail.append(el('article',{class:'item'},el('h4',{text:m.sender_name+' · message #'+m.id}),el('p',{class:'case-text',text:m.body}),privatePhotoControl(m,'/v4/admin/reports/'+report.id+'/messages',true),el('time',{class:'small muted',text:new Date(m.created_at).toLocaleString('fr-FR')})));
       if(!ctx.project&&!ctx.messages.length)detail.append(el('p',{text:'Le contenu n’est plus disponible ou aucun message ne figure dans cette période.'}));
       if(ctx.next_before_id)detail.append(button('Consulter les messages plus anciens',()=>action(()=>load(ctx.next_before_id))));
       detail.append(button('Répondre et clôturer le signalement',()=>adminDecision('Répondre au signalement #'+report.id,'/v4/admin/reports/'+report.id+'/resolve',true,'Réponse au déclarant · visible dans Assistance'),'primary'));

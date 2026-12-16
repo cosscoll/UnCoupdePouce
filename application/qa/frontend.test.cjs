@@ -2317,9 +2317,9 @@ test('beta feedback preserves form contents after a server error',async()=>{
 
 test('UX release: clearly labelled 2026-12-15 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
- assert.match(html,/Justificatifs professionnels · 16 décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-justificatifs-20261216'));
- assert.ok(html.includes('/assets/style.css?v=ucp-justificatifs-20261216'));
+ assert.match(html,/Messagerie privée · 16 décembre 2026/);
+ assert.ok(html.includes('/assets/app.js?v=ucp-photos-20261216'));
+ assert.ok(html.includes('/assets/style.css?v=ucp-photos-20261216'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
  }
@@ -3497,5 +3497,25 @@ test('insurance upload requires fictional data and display consent starts off',a
   assert.equal(inputs[1].checked,false);
   assert.equal(x.w.sampleMention({}),null);
   assert.match(x.w.sampleMention({sample_reviewed_at:'2026-12-16T11:00:00Z'}).textContent,/Aucune couverture réelle vérifiée/);
+ }finally{x.close()}
+});
+
+test('chat photos load only on explicit request and disappear when hidden',async()=>{
+ const message={id:37,body:'Projet fictif',created_at:'2026-12-16',sender_id:1,photo_state:'available'};
+ const url='/api/conversations/12/messages/37/photo';
+ const x=await boot({'GET /api/conversations/12/messages?limit=40':{items:[message]},
+  ['POST '+url]:{image:'YWJj'},'/api/conversations/12/photos':{items:[message]}});
+ try{
+  const w=x.w,d=w.document,holder=d.createElement('section');d.body.append(holder);
+  await w.openChat(holder,{application_id:12,peer:'Atelier',title:'Projet fictif'});
+  assert.equal(x.calls.some(c=>c.url===url),false);
+  holder.querySelector('.chat-photo button').click();await tick();
+  assert.ok(holder.querySelector('.chat-photo img'));
+  holder.querySelector('.chat-photo').hidePhoto();
+  assert.equal(holder.querySelector('.chat-photo img'),null);
+  assert.match(holder.textContent,/Photo masquée/);
+  [...holder.querySelectorAll('button')].find(b=>b.textContent==='Photos de l’échange').click();await tick();
+  assert.ok(d.querySelector('#dialog .chat-photo'));
+  assert.equal(x.calls.filter(c=>c.url===url).length,1);
  }finally{x.close()}
 });
