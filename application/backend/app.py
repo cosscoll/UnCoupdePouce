@@ -464,7 +464,11 @@ def list_notifications(user=Depends(get_user),before_id:Annotated[int|None,Query
             titles={r['id']:public_profile_text(r['title'],'Chantier')[0] for r in c.execute(query,(user['id'],*ids))}
             for r in page:
                 if r[key] in titles:r['project_title']=titles[r[key]]
-    return {**counts,'items':[r|{'message':NOTIFICATION_TYPES[r['event_type']]} for r in page],
+        extra={}
+        if user['role']=='professional' and before_id is None and topic in (None,'projects'):
+            from saved_searches import alert_feed
+            extra=alert_feed(sys.modules[__name__],c,user)
+    return {**counts,**extra,'items':[r|{'message':NOTIFICATION_TYPES[r['event_type']]} for r in page],
             'next_before_id':page[-1]['id'] if len(records)>50 else None,
             'channel':'LAB_LOCAL_ONLY'}  # Historical API label; delivery is internal only, also on staging.
 
@@ -1254,7 +1258,7 @@ def project_profile_matches(project, profile, members):
     return matches
 
 
-def discover_projects(c,user,*,only_applied=False):
+def discover_projects(c,user,*,only_applied=False,after_id=0):
     """Authorized project discovery, reused by lists and private favorites."""
     from project_search import decorate
     columns='''p.id,p.title,p.description,p.trade,p.town,p.status,p.trades_json,p.hidden,p.created_at,p.budget_min,p.budget_max,p.applications_paused,p.intake_version,p.cancelled,p.suspended,
@@ -1286,7 +1290,7 @@ def discover_projects(c,user,*,only_applied=False):
         possible=c.execute('SELECT '+columns+''', own.id AS own_id,own.status AS own_status
             FROM projects p JOIN users u ON u.id=p.requester_id
             LEFT JOIN applications own ON own.project_id=p.id AND own.professional_id=?
-            WHERE p.status=? AND p.hidden=0 AND p.suspended=0 AND p.applications_paused=0 AND u.suspended=0'''+ownership_filter+' ORDER BY p.id DESC',(user['id'],'open')).fetchall() if p and p['approved'] else []
+            WHERE p.status=? AND p.hidden=0 AND p.suspended=0 AND p.applications_paused=0 AND u.suspended=0 AND p.id>?'''+ownership_filter+' ORDER BY p.id DESC',(user['id'],'open',after_id)).fetchall() if p and p['approved'] else []
         members = linked_application_profiles(c, user['id']) if possible else []
         rs=[]
         for pr in possible:
@@ -1300,6 +1304,7 @@ def discover_projects(c,user,*,only_applied=False):
                 row['matching_individual_profile'] = first['profile']=='individual'
                 row['match'] = dict(profile=first['profile'], alias=first['alias'], trades=first['trades'], town=pr['town'])
                 row['matching_profile_count'] = len(matches)
+                row['coverage'] = dict(covered=max(len(match['trades']) for match in matches),requested=len(project_trades(pr)))
                 rs.append(row)
     else:rs=[]
     return rs,discovery
@@ -1312,13 +1317,20 @@ def projects(user=Depends(get_user),q:Annotated[str,Query(max_length=120)]='',
              status:Literal['open','selected','closed','cancelled','suspended','awaiting_review','unreviewed','saved_candidates','feedback_available','feedback_saved']|None=None,
              application_scope:Literal['unapplied','applied']|None=None,
              published_within:Annotated[int|None,Query(ge=1,le=365)]=None,
-             sort:Literal['newest','oldest']='newest',
+             sort:Literal['newest','oldest','best_fit']='newest',
              budget_from:Annotated[int|None,Query(ge=0,le=MAX_BUDGET)]=None,
              budget_to:Annotated[int|None,Query(ge=0,le=MAX_BUDGET)]=None):
     if budget_from is not None and budget_to is not None and budget_from>budget_to:error(422,'Le budget minimum ne peut pas dépasser le maximum')
     from project_search import filter_projects
     with authenticated_db(user,write=False) as c:
         rs,discovery=discover_projects(c,user)
+        extra={}
+        if user['role']=='professional' and discovery=='ready':
+            profile=c.execute('SELECT town,service_areas FROM profiles WHERE user_id=?',(user['id'],)).fetchone()
+            towns=[profile['town'],*json.loads(profile['service_areas'] or '[]')]
+            for member in linked_application_profiles(c,user['id']):
+                towns.extend(json.loads(member['service_areas']))
+            extra['service_towns']=list({town.casefold():town for town in towns if town}.values())
         if user['role']=='professional':
             saved={r['project_id'] for r in c.execute('SELECT project_id FROM project_favorites WHERE owner_id=?',(user['id'],))}
             for row in rs:row['is_favorite']=row['id'] in saved
@@ -1328,7 +1340,7 @@ def projects(user=Depends(get_user),q:Annotated[str,Query(max_length=120)]='',
         taxonomy=[dict(r) for r in c.execute('SELECT id,label,group_name,synonyms FROM taxonomy')]
         filtered=filter_projects(rs,taxonomy,q=q,trade=trade,town=town,category=category,timing=timing,status=status,
                                  published_within=published_within,sort=sort,budget_from=budget_from,budget_to=budget_to)
-    return {'items':filtered,'search_scope':discovery}
+    return {'items':filtered,'search_scope':discovery,**extra}
 
 @app.post('/api/projects/{project_id}/apply',status_code=201)
 def apply(project_id:int,user=Depends(require('professional'))):
@@ -1729,6 +1741,9 @@ def account_export(user=Depends(get_user)):
             JOIN projects p ON p.id=a.project_id WHERE p.requester_id=?''',(user['id'],))]
         own_activity=[dict(r) for r in c.execute('SELECT action,target_type,target_id,created_at FROM audit WHERE actor_id=? ORDER BY id DESC',(user['id'],))]
         from saved_searches import serialize as serialize_search
+        own_alerts=[dict(r) for r in c.execute('''SELECT a.search_id,v.project_id AS seen_project_id FROM search_alerts a
+            JOIN saved_searches s ON s.id=a.search_id LEFT JOIN search_alert_seen v ON v.search_id=a.search_id
+            WHERE s.owner_id=? ORDER BY a.search_id,v.project_id''',(user['id'],))]
         own_searches=[serialize_search(r) for r in c.execute('SELECT id,label,payload,created_at FROM saved_searches WHERE owner_id=? ORDER BY id DESC',(user['id'],))]
         own_favorites=[dict(r) for r in c.execute('SELECT project_id,created_at FROM project_favorites WHERE owner_id=? ORDER BY id DESC',(user['id'],))]
         own_feedback=[dict(r) for r in c.execute('SELECT project_id,application_id,rating,comment,created_at FROM project_feedback WHERE requester_id=? ORDER BY created_at DESC',(user['id'],))]
@@ -1745,7 +1760,7 @@ def account_export(user=Depends(get_user)):
             'profile':dict(profile) if profile else None,'beta_interest':dict(interest) if interest else None,
             'own_projects':projects_owned,'own_applications':applications_owned,'own_messages':messages_owned,
             'notification_view':own_view,'own_shared_reviews':own_reviews,'trade_declaration':dict(declaration) if declaration else None,
-            'subscription_simulation':subscription_history,'insurance_sample':sample,'candidate_tracking':own_tracking,'own_notifications':own_notices,'own_activity':own_activity,'own_saved_searches':own_searches,'own_project_favorites':own_favorites,'own_enterprise':dict(own_enterprise) if own_enterprise else None,
+            'subscription_simulation':subscription_history,'insurance_sample':sample,'candidate_tracking':own_tracking,'own_notifications':own_notices,'own_activity':own_activity,'own_search_alerts':own_alerts,'own_saved_searches':own_searches,'own_project_favorites':own_favorites,'own_enterprise':dict(own_enterprise) if own_enterprise else None,
             'own_linked_artisans':own_linked_artisans,'own_drafts':own_drafts,'own_photos':own_photos,'own_reports':own_reports,'own_support':own_support,'own_showcases':own_showcases,'own_feedback':own_feedback}
 
 @app.delete('/api/beta-interest')

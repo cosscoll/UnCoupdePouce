@@ -699,3 +699,15 @@ body[data-space=professional] .home-priority .eyebrow{color:#a04608}
  .notification-card .notification-actions {display:grid;grid-template-columns:1fr;gap:.45rem}
  .notification-card .notification-actions button {white-space:normal;min-height:44px;width:100%}
 }
+
+.search-alerts[hidden]{display:none}
+.search-alerts{margin-block:1rem;overflow-wrap:anywhere}
+.search-alerts .alert-group{padding-block:1rem;border-top:1px solid #dfe1ef}
+.search-alerts .alert-project{display:flex;align-items:center;justify-content:space-between;gap:.75rem;padding-block:.75rem}
+.search-alerts .alert-project p{margin:.25rem 0 0}
+.search-alerts button,.saved-searches button{min-height:44px;white-space:normal}
+@media(max-width:600px){
+ .search-alerts .alert-project{flex-direction:column;align-items:stretch}
+ .search-alerts button,.saved-searches button{width:100%}
+}
+.search-alerts summary{cursor:pointer;padding-block:.7rem;font-weight:600}

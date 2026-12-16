@@ -52,4 +52,9 @@ def filter_projects(items,taxonomy,*,q='',trade='',town='',category='',timing=No
             normalized=normalize(' '.join(text))
             if not all(term in normalized for term in terms):return False
         return True
-    return sorted((p for p in items if eligible(p)),key=lambda p:(p['created_at'],p['id']),reverse=sort=='newest')
+    def rank(p):
+        recent=(p['created_at'],p['id'])
+        if sort!='best_fit':return recent
+        coverage=p.get('coverage',{})
+        return (not p.get('own_application'),coverage.get('covered',0)/max(1,coverage.get('requested',1)),*recent)
+    return sorted((p for p in items if eligible(p)),key=rank,reverse=sort!='oldest')

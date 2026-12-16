@@ -2317,9 +2317,9 @@ test('beta feedback preserves form contents after a server error',async()=>{
 
 test('UX release: clearly labelled 2026-12-15 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
- assert.match(html,/Justificatifs professionnels · 16 décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-justificatifs-20261216'));
- assert.ok(html.includes('/assets/style.css?v=ucp-justificatifs-20261216'));
+ assert.match(html,/Alertes de chantier · 16 décembre 2026/);
+ assert.ok(html.includes('/assets/app.js?v=ucp-alertes-20261216'));
+ assert.ok(html.includes('/assets/style.css?v=ucp-alertes-20261216'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
  }
@@ -3522,5 +3522,27 @@ test('review notification expands the right timeline and supports the reviewed f
   const filter=d.querySelector('[name=application_status]');
   filter.value='reviewed';filter.dispatchEvent(new w.Event('change'));
   assert.ok(d.querySelector('#application-1'));assert.equal(d.querySelector('#application-2'),null);
+ }finally{x.close()}
+});
+
+test('pro can choose an empty service town and switch a private search alert on and off',async()=>{
+ let alerts={};
+ const x=await boot({'/api/session':savedProSession,'/api/projects':{items:[],search_scope:'ready',service_towns:['Balma']},
+  '/api/saved-searches':()=>({items:[{id:7,label:'Balma',criteria:{town:'Balma',sort:'best_fit'}}],alerts}),
+  'POST /api/saved-searches/7/alert':c=>{
+   alerts=c.body.operation==='enable'?{'7':'current'}:{};
+   return {ok:true};
+  }});
+ try{
+  const d=x.w.document;
+  assert.ok(d.querySelector('.project-search [name=town] option[value=Balma]'));
+  assert.ok(d.querySelector('.project-search [name=sort] option[value=best_fit]'));
+  chooseSaved(x.w,7);
+  savedButton(x.w,'Activer l’alerte').click();await tick();await tick();
+  savedButton(x.w,'Désactiver l’alerte').click();await tick();await tick();
+  const posts=x.calls.filter(c=>c.method==='POST'&&['enable','disable'].includes(c.body?.operation));
+  assert.equal(posts.length,2);
+  assert.equal(posts[0].body.operation,'enable');assert.equal(posts[1].body.revision,'current');
+  assert.ok(savedButton(x.w,'Activer l’alerte'));
  }finally{x.close()}
 });
