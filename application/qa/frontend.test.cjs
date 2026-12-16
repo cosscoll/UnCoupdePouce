@@ -2317,9 +2317,9 @@ test('beta feedback preserves form contents after a server error',async()=>{
 
 test('UX release: clearly labelled 2026-12-15 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
- assert.match(html,/Alertes sur cet appareil · 16 décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-signal-20261216'));
- assert.ok(html.includes('/assets/style.css?v=ucp-signal-20261216'));
+ assert.match(html,/Alertes en arrière-plan · 16 décembre 2026/);
+ assert.ok(html.includes('/assets/app.js?v=ucp-push-20261216'));
+ assert.ok(html.includes('/assets/style.css?v=ucp-push-20261216'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
  }
@@ -3617,8 +3617,44 @@ test('refusing browser alerts does not start polling or remove the internal inbo
  try{
   const d=x.w.document;
   d.querySelector('.signal-actions .primary').click();await tick();
-  assert.match(d.querySelector('.signal-settings').textContent,/Autorisation non accordée/);
+  assert.match(d.querySelector('.signal-settings:not(.push-settings)').textContent,/Autorisation non accordée/);
   assert.ok(d.querySelector('[name=notification_topic]'));
   assert.ok(!x.calls.some(c=>c.url.startsWith('/api/notification-signal')));
+ }finally{x.close()}
+});
+
+test('worker always displays generic text and opens only the private inbox',async()=>{
+ const handlers={},shown=[],opened=[];
+ const self={addEventListener:(k,fn)=>handlers[k]=fn,registration:{showNotification:(title,body)=>shown.push({title,body})},clients:{openWindow:path=>opened.push(path)}};
+ require('node:vm').runInNewContext(fs.readFileSync(path.join(root,'ucp-sw.js'),'utf8'),{self});
+ const waitUntil=()=>{};
+ handlers.push({data:{message:'confidentiel'},waitUntil});
+ assert.equal(shown.length,1);assert.ok(!JSON.stringify(shown).includes('confidentiel'));
+ handlers.notificationclick({notification:{...shown[0].body,close(){}},waitUntil});
+ assert.deepEqual(opened,['/#notifications']);
+});
+
+test('background delivery is disabled until requested and supports local opt-out',async()=>{
+ const pub='BA'+'A'.repeat(85),state={public_key:pub,enabled:false,devices:0};
+ let subscribed=0,removed=0;
+ const sub={endpoint:'https://fcm.googleapis.com/fcm/send/fictional-device-00001',unsubscribe:async()=>removed++};
+ const x=await boot({'/api/notifications':{items:[],unread:0},
+  '/api/account/push-device':state,
+  'PUT /api/account/push-device':{...state,devices:1,enabled:true},
+  'DELETE /api/account/push-device':state},w=>{
+   Object.defineProperty(w,'isSecureContext',{value:true});
+   w.PushManager=class {};w.Notification={permission:'granted'};
+   const pushManager={getSubscription:async()=>subscribed?sub:null,subscribe:async()=>{subscribed++;return sub}};
+   Object.defineProperty(w.navigator,'serviceWorker',{value:{getRegistration:async()=>({active:true,pushManager})}});
+  },'http://localhost:8765/#notifications');
+ try{
+  const d=x.w.document,box=d.querySelector('.push-settings');
+  assert.equal(subscribed,0);box.open=true;await tick();await tick();
+  assert.equal(subscribed,0);
+  box.querySelector('.primary').click();await tick();await tick();
+  assert.equal(subscribed,1);
+  assert.equal(x.calls.find(c=>c.method==='PUT').body.endpoint,sub.endpoint);
+  [...box.querySelectorAll('button')].find(b=>b.textContent==='Désactiver ici').click();await tick();await tick();
+  assert.equal(removed,1);
  }finally{x.close()}
 });

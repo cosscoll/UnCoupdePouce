@@ -20,3 +20,11 @@ self.addEventListener('notificationclick',event=>{
   event.notification.close();
   event.waitUntil(self.clients.openWindow('/#notifications'));
 });
+
+// Payload-free delivery. Never display server-provided text on a lock screen.
+self.addEventListener('push',event=>{
+  event.waitUntil(self.registration.showNotification('Un Coup de Pouce',{
+    tag:'ucp-private-notice',body:'Une nouvelle activité vous attend dans UCP.',
+    icon:'/assets/icons/apple-180.png'
+  }));
+});

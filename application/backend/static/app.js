@@ -2616,7 +2616,7 @@ const foregroundNotices=(()=>{
   const form=el('form',{},el('fieldset',{},el('legend',{text:'Sujets des alertes système'}),
    ...checks.map(([k,input])=>el('label',{class:'signal-check'},input,topics[k]))),
    el('label',{class:'signal-check'},quiet,'Plage silencieuse · heure de Paris'),hours,
-   el('p',{class:'hint',text:'Ces réglages sont enregistrés pour votre compte. Le compteur inclut toutes les notifications non lues. Les alertes de recherche restent dans UCP.'}),
+   el('p',{class:'hint',text:'Ces réglages sont enregistrés pour votre compte. Le compteur inclut toutes les notifications non lues. Le sujet Chantiers et candidatures inclut les nouvelles missions de vos recherches avec alerte en arrière-plan.'}),
    el('button',{type:'submit',class:'outline',text:'Enregistrer mes préférences'}));
   form.addEventListener('submit',async e=>{
    e.preventDefault();if(!valid())return;
@@ -2625,12 +2625,89 @@ const foregroundNotices=(()=>{
    const saved=await action(()=>api('/account/notification-signal',{method:'PUT',body}),'Préférences enregistrées.');
    if(saved&&valid()){mount(host,saved,topics);if(live(active))resume()}
   });
-  box.append(el('summary',{text:'Alertes sur cet appareil et heures silencieuses'}),state,
-   el('p',{class:'small',text:'Après activation, UCP vérifie les nouveautés toutes les 30 secondes dans cet onglet visible. Le suivi s’arrête au rechargement, à la fermeture ou à la déconnexion. Les alertes système ne contiennent aucun nom ni message.'}),controls,form);
+  box.append(el('summary',{text:'Sujets, heures silencieuses et suivi dans cet onglet'}),state,
+   el('p',{class:'small',text:'Le suivi de l’onglet est facultatif. Après activation, UCP vérifie les nouveautés toutes les 30 secondes dans cet onglet visible. Le suivi s’arrête au rechargement, à la fermeture ou à la déconnexion. Les alertes système ne contiennent aucun nom ni message.'}),controls,form);
   host.replaceChildren(box);
  }
  return {mount,badge,stop,session(){if(active&&!live(active))stop();if(view?.actor!==appState.user)view=null}};
 })();
+function deviceControls(valid){
+ const box=el('details',{class:'signal-settings push-settings'});
+ const status=el('p',{class:'status-note',role:'status'});
+ const actions=el('div',{class:'signal-actions device-actions'});
+ const path='/account/push-device';
+ let busy=false,version=0,settings,registration;
+ const current=()=>valid()&&box.open;
+ const supported=()=>window.isSecureContext&&'serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window;
+ const hint=el('p',{class:'hint'});
+ const notices={accepted:'Dernier envoi accepté par le service du navigateur. La réception reste à vérifier sur l’appareil.',failed:'Dernier envoi refusé ou indisponible. Réessayez le test.'};
+ async function run(fn){
+  if(busy||!current())return;
+  busy=true;const id=++version;
+  actions.replaceChildren();status.textContent='Vérification en cours…';
+  let note='';
+  try{note=await fn()||''}
+  catch(e){if(!e.stale)note=e.name==='NotAllowedError'?'Autorisation refusée. Les notifications internes restent disponibles.':e.status?e.message:'Service indisponible sur cet appareil. Vérifiez les autorisations du navigateur.'}
+  finally{
+   busy=false;
+   if(valid()&&id===version)paint(note);
+  }
+ }
+ async function load(){
+  settings=registration=null;
+  settings=await api(path);
+  if(current()&&supported())registration=await navigator.serviceWorker.getRegistration('/');
+ }
+ async function enable(){
+  const raw=settings.public_key.replace(/-/g,'+').replace(/_/g,'/');
+  const key=Uint8Array.from(atob(raw+'='.repeat((4-raw.length%4)%4)),c=>c.charCodeAt(0));
+  const consent=Notification.permission==='granted'||await Notification.requestPermission()==='granted';
+  if(!consent)return 'Autorisation non accordée. Aucun appareil ajouté.';
+  if(!current())return;
+  let sub=await registration.pushManager.getSubscription();
+  if(!current())return;
+  if(!sub)sub=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
+  if(!current())return;
+  settings=await api(path,{method:'PUT',body:{key:settings.public_key,endpoint:sub.endpoint}});
+  if(valid())foregroundNotices.stop();
+  return 'Alertes activées pour cette session. Utilisez le test pour vérifier la réception.';
+ }
+ async function disable(all){
+  settings=await api(path+(all?'?everywhere=true':''),{method:'DELETE'});
+  if(!valid())return;
+  if(registration?.pushManager){
+   try{const sub=await registration.pushManager.getSubscription();if(sub&&valid())await sub.unsubscribe()}catch{return 'Envoi désactivé côté UCP. Vérifiez aussi les réglages du navigateur.'}
+  }
+  return all?'Envoi arrêté sur toutes vos sessions.':'Envoi arrêté sur cette session.';
+ }
+ async function test(){
+  await api(path+'/test',{method:'POST'});
+  return 'Le service du navigateur a accepté le test. Vérifiez les notifications de votre appareil.';
+ }
+ function paint(note){
+  actions.replaceChildren();
+  const ready=settings?.public_key&&registration?.active&&registration?.pushManager;
+  const blocked=supported()&&Notification.permission==='denied';
+  const fallback=!settings?'Impossible de vérifier les appareils.':!settings.public_key?'Envoi en arrière-plan indisponible.':blocked?'Notifications bloquées dans le navigateur.':!ready?'Navigateur incompatible ou installation incomplète. Sur iPhone, ouvrez UCP depuis l’écran d’accueil.':'';
+  const state=settings?.enabled?'Envoi activé pour cette session.':'Envoi désactivé pour cette session.';
+  status.textContent=[note,settings?state:'',fallback].filter(Boolean).join(' ');
+  hint.textContent=settings?[settings.devices+' / 5 sessions activées sur votre compte.',notices[settings.delivery]].filter(Boolean).join(' '):'';
+  if(ready&&!blocked&&!settings.enabled)actions.append(button('Activer en arrière-plan',()=>run(enable),'primary'));
+  if(settings?.enabled){
+   if(ready&&!blocked)actions.append(button('Tester la réception',()=>run(test)));
+   actions.append(button('Désactiver ici',()=>run(()=>disable(false))));
+  }
+  if(settings&&settings.devices>Number(settings.enabled))actions.append(button('Désactiver partout',()=>{
+   actions.replaceChildren(button('Confirmer pour toutes mes sessions',()=>run(()=>disable(true)),'primary'),button('Annuler',()=>paint('')));
+  }));
+  actions.append(button('Vérifier à nouveau',()=>run(load)));
+ }
+ box.append(el('summary',{text:'Recevoir les alertes quand UCP est fermé'}),
+  el('p',{class:'small',text:'Sur un appareil personnel, autorisez le service de notification de votre navigateur. UCP conserve un identifiant chiffré pour cette session. La déconnexion ou l’expiration de la session arrête les envois.'}),
+  el('p',{class:'small',text:'Seul un avis générique apparaît à l’écran. Les sujets et heures silencieuses se règlent ci-dessous. Le test manuel ignore les heures silencieuses. La réception dépend du réseau et de votre appareil.'}),status,hint,actions);
+ box.addEventListener('toggle',()=>{if(current())return run(load)});
+ return box;
+}
 async function renderNotifications(n,{showUnread=false}={}){
  const epoch=renderEpoch,actor=appState.user,valid=()=>epoch===renderEpoch;
  n.append(heading('Votre actualité UCP.','Retrouvez les candidatures, sélections, messages et réponses de l’assistance.'));
@@ -2662,7 +2739,7 @@ async function renderNotifications(n,{showUnread=false}={}){
   const result=await action(()=>api('/notifications/read-all'+suffix,{method:'POST'}));if(result&&valid())await load(true)});markAll.disabled=true;
  const alertBox=el('section',{class:'panel search-alerts',hidden:true,'aria-label':'Alertes de chantier'});
  const signalHost=el('div');
- n.append(signalHost,alertBox,count,el('div',{class:'row'},filter,topicField,button('Actualiser',()=>load(true)),markAll),el('div',{class:'row'},savedInfo,remember),applied,status,list,more);
+ n.append(deviceControls(valid),signalHost,alertBox,count,el('div',{class:'row'},filter,topicField,button('Actualiser',()=>load(true)),markAll),el('div',{class:'row'},savedInfo,remember),applied,status,list,more);
  function counter(value,scoped){
   foregroundNotices.badge(value);
   const filtered=appliedTopic!=='all';

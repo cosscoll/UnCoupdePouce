@@ -1,5 +1,5 @@
 """UCP: local SQLite lab or explicitly configured, gated PostgreSQL staging.
-Fictional accounts only. No payments, commercial signup or external messaging.
+Fictional accounts only. No payments or commercial signup. Generic device notifications require opt-in.
 """
 from __future__ import annotations
 import os, sqlite3, hashlib, hmac, secrets, re, time, json, unicodedata
@@ -54,7 +54,7 @@ app = FastAPI(title='UCP LAB — API locale non publique', docs_url=None, redoc_
 @app.exception_handler(RequestValidationError)
 async def protected_validation(request:Request,exc:RequestValidationError):
     # Never echo credential fields or raw request bodies in validation errors.
-    if request.url.path in ('/api/register','/api/login','/api/team/join','/api/admin/bootstrap'):
+    if request.url.path in ('/api/account/push-device','/api/register','/api/login','/api/team/join','/api/admin/bootstrap'):
         messages=[{'msg':err['msg'],'loc':err['loc'],'type':err['type']} for err in exc.errors()]
         return JSONResponse(status_code=422,content={'detail':messages})
     return await request_validation_exception_handler(request,exc)
@@ -352,11 +352,14 @@ def notification_scope(owner,topic):
 
 
 def queue_notice(connection, recipient_id, event_type, entity_id):
-    """Internal-only notice. No SMTP, no push service, no personal data in text."""
+    """Store the private inbox event before optional post-commit delivery."""
     if event_type not in NOTIFICATION_TYPES:
         raise ValueError('Unknown internal notification')
-    return connection.execute('INSERT INTO notifications(recipient_id,event_type,entity_id,created_at) VALUES(?,?,?,?)',
+    nid=connection.execute('INSERT INTO notifications(recipient_id,event_type,entity_id,created_at) VALUES(?,?,?,?)',
                        (recipient_id,event_type,entity_id,now())).lastrowid
+
+    device_push.collect(recipient_id,nid)
+    return nid
 
 def get_user(request:Request):
     t = request.cookies.get('ucp_lab_sid','')
@@ -1154,6 +1157,7 @@ def create_project(body:Project,user=Depends(require('requester'))):
         c.execute('INSERT INTO audit(actor_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)',
                   (user['id'],'create_project','project',cur.lastrowid,now()))
         c.execute('COMMIT')
+    device_push.published(cur.lastrowid)
     return {'id':cur.lastrowid,'status':'open'}
 
 def project_edit_applications(c, project_id):
@@ -2217,6 +2221,7 @@ from support_cases import install as install_support
 from professional_showcase import install as install_showcase
 import commune_distance
 import notification_signal
+import device_push
 from saved_searches import install as install_saved_searches
 from project_favorites import install as install_favorites
 from demo_access import install as install_demo_access
@@ -2233,6 +2238,7 @@ with initialization:
     install_support(sys.modules[__name__])
     install_showcase(sys.modules[__name__])
     notification_signal.install(sys.modules[__name__])
+    device_push.install(sys.modules[__name__])
     commune_distance.install(sys.modules[__name__])
     install_saved_searches(sys.modules[__name__])
     install_favorites(sys.modules[__name__])

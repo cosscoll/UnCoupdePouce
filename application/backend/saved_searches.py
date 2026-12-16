@@ -54,11 +54,13 @@ class AlertChange(BaseModel):
     project_ids:list[Annotated[int,Field(strict=True,ge=1,le=9223372036854775807)]]=Field(default_factory=list,max_length=5)
 
 
-def alert_feed(m,c,user):
+def alert_feed(m,c,user,*,project_id=None,radius_only=False):
     rows=c.execute("""SELECT s.id,s.label,s.payload,a.since_id,a.revision FROM saved_searches s
         JOIN search_alerts a ON a.search_id=s.id WHERE s.owner_id=? ORDER BY s.id DESC""",(user['id'],)).fetchall()
     if not rows:return {}
-    projects,state=m.discover_projects(c,user,after_id=min(r['since_id'] for r in rows))
+    lower=min(r['since_id'] for r in rows) if project_id is None else project_id-1
+    projects,state=m.discover_projects(c,user,after_id=lower)
+    if project_id is not None:projects=[p for p in projects if p['id']==project_id]
     if state!='ready':return {}
     taxonomy=[dict(r) for r in c.execute('SELECT id,label,group_name,synonyms FROM taxonomy')]
     seen={(r['search_id'],r['project_id']) for r in c.execute("""SELECT v.search_id,v.project_id
@@ -66,6 +68,7 @@ def alert_feed(m,c,user):
     groups=[];unique=set()
     for r in rows:
         criteria=json.loads(r['payload'])
+        if radius_only and not criteria.get('radius_km'):continue
         if criteria.pop('application_scope',None)=='applied':continue
         available=[p for p in projects if p['id']>r['since_id'] and not p['own_application']
                    and (r['id'],p['id']) not in seen]

@@ -170,6 +170,7 @@ def install(m):
             cur=c.execute('INSERT INTO projects(requester_id,title,description,trade,town,created_at,trades_json,budget_min,budget_max,dimensions_json) VALUES(?,?,?,?,?,?,?,?,?,?)',(user['id'],d.title.strip(),d.description.strip(),d.trades[0],d.town.strip(),now(),json.dumps(list(dict.fromkeys(d.trades))),d.budget_min,d.budget_max,json.dumps(d.dimensions.populated())))
             pid=cur.lastrowid
             c.execute('UPDATE drafts SET project_id=? WHERE id=?',(pid,id));audit(c,user,'project_published','project',pid);c.execute('COMMIT')
+            m.device_push.published(pid)
             return {'id':pid,'status':'open'}
 
     @app.delete('/api/v4/drafts/{id}')

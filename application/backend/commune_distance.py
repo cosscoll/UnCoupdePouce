@@ -118,9 +118,11 @@ def install(m):
         with m.authenticated_db(user,write=True) as c:
             current=c.execute('SELECT until_ms FROM commune_limits WHERE owner_id=?',(uid,)).fetchone()
             if owned(m,c,user,target)!=town or not current or current[0]!=ticket:m.error(409,'Actualisez la page avant de confirmer.')
+            first=not point_for(c,uid,target,town)
             c.execute('''INSERT INTO commune_centres(owner_id,target,town,insee,lat,lon) VALUES(?,?,?,?,?,?)
                 ON CONFLICT(owner_id,target) DO UPDATE SET town=excluded.town,insee=excluded.insee,
                 lat=excluded.lat,lon=excluded.lon''',(uid,target,town,*point))
+        if target and first:m.device_push.published(target,radius_only=True)
         return {'ok':True,'insee':point[0]}
 
     @m.app.delete('/api/commune-centres/{target}')
