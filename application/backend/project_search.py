@@ -16,11 +16,17 @@ def decorate(row):
     item['timing']=timing if timing in TIMINGS else 'flexible'
     return item
 
-def filter_projects(items,taxonomy,*,q='',trade='',town='',category='',timing=None,status=None,published_within=None,sort='newest',budget_from=None,budget_to=None):
+def fit_key(p):
+    coverage=p.get('coverage',{})
+    return (not p.get('own_application'),coverage.get('covered',0)/max(1,coverage.get('requested',1)),
+            -p.get('distance_km',float('inf')),p['created_at'],p['id'])
+
+def filter_projects(items,taxonomy,*,q='',trade='',town='',category='',timing=None,status=None,published_within=None,sort='newest',radius_km=None,budget_from=None,budget_to=None):
     catalog={r['id']:r for r in taxonomy}
     terms=normalize(q).split();cutoff=datetime.now(timezone.utc)-timedelta(days=published_within) if published_within else None
     def eligible(p):
         scope=json.loads(p.get('trades_json') or '[]') or [p['trade']]
+        if radius_km is not None and p.get("distance_km",float("inf"))>radius_km:return False
         if not overlaps(p,budget_from,budget_to):return False
         if trade and trade not in scope:return False
         if town and normalize(p['town'])!=normalize(town.strip()):return False
@@ -54,7 +60,8 @@ def filter_projects(items,taxonomy,*,q='',trade='',town='',category='',timing=No
         return True
     def rank(p):
         recent=(p['created_at'],p['id'])
+        proximity=-p.get('distance_km',float('inf'))
+        if sort=='nearest':return (proximity,*recent)
         if sort!='best_fit':return recent
-        coverage=p.get('coverage',{})
-        return (not p.get('own_application'),coverage.get('covered',0)/max(1,coverage.get('requested',1)),*recent)
+        return fit_key(p)
     return sorted((p for p in items if eligible(p)),key=rank,reverse=sort!='oldest')

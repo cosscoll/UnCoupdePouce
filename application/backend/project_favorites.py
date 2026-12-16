@@ -23,6 +23,7 @@ def install(m):
             items = []
             for saved in c.execute('SELECT project_id,created_at FROM project_favorites WHERE owner_id=? ORDER BY id DESC', (user['id'],)):
                 project = visible.get(saved['project_id'])
+                if project and 'distance_km' in project:project['distance_km']=round(project['distance_km'],1)
                 # An unavailable entry exposes only the owner's previously saved reference.
                 items.append({'project_id': saved['project_id'], 'created_at': saved['created_at'],
                               'available': project is not None,

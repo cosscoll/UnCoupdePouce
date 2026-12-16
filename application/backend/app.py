@@ -1104,6 +1104,8 @@ def save_profile(body:Profile,user=Depends(require('professional'))):
             if (previous['town'].casefold()==body.town.strip().casefold()
                     and {z.strip().casefold() for z in old_zones}==seen and set(old_trades)==set(secondary)):
                 return {'ok':True,'unchanged':True,'approved':bool(previous['approved'])}
+        if previous and previous['town']!=body.town.strip():
+            c.execute('DELETE FROM commune_centres WHERE owner_id=? AND target=0',(user['id'],))
         c.execute('DELETE FROM trade_declarations WHERE owner_id=? AND substr(siret,1,9)<>?',(user['id'],body.siren))
         c.execute('''INSERT INTO profiles(user_id,trade,town,siren,service_areas,service_trades,approved,subscription_active)
                VALUES(?,?,?,?,?,?,0,0) ON CONFLICT(user_id) DO UPDATE SET
@@ -1188,6 +1190,7 @@ def edit_project(project_id:int,body:EditProject,user=Depends(require('requester
         changed=any(value!=project[key] for key,value in {'title':body.title,'description':body.description,**values}.items()) or dimensions!=original_dimensions
         if not (changed or trade_changed or town_changed):
             return {'ok':True,'status':'open','content_version':body.content_version,'notified':0,'changed':False}
+        if town_changed:c.execute('DELETE FROM commune_centres WHERE owner_id=? AND target=?',(user['id'],project_id))
         if trade_changed:c.execute('UPDATE projects SET trades_json=? WHERE id=?',(json.dumps([body.trade]),project_id))
         c.execute('UPDATE projects SET title=?,description=?,trade=?,town=?,budget_min=?,budget_max=?,dimensions_json=?,content_version=content_version+1 WHERE id=?',
                   (body.title,body.description,body.trade,body.town,values['budget_min'],values['budget_max'],json.dumps(dimensions),project_id))
@@ -1306,6 +1309,7 @@ def discover_projects(c,user,*,only_applied=False,after_id=0):
                 row['matching_profile_count'] = len(matches)
                 row['coverage'] = dict(covered=max(len(match['trades']) for match in matches),requested=len(project_trades(pr)))
                 rs.append(row)
+        if rs:commune_distance.attach(c,p,rs)
     else:rs=[]
     return rs,discovery
 
@@ -1317,7 +1321,8 @@ def projects(user=Depends(get_user),q:Annotated[str,Query(max_length=120)]='',
              status:Literal['open','selected','closed','cancelled','suspended','awaiting_review','unreviewed','saved_candidates','feedback_available','feedback_saved']|None=None,
              application_scope:Literal['unapplied','applied']|None=None,
              published_within:Annotated[int|None,Query(ge=1,le=365)]=None,
-             sort:Literal['newest','oldest','best_fit']='newest',
+             sort:Literal['newest','oldest','best_fit','nearest']='newest',
+             radius_km:Annotated[int|None,Query(ge=1,le=500)]=None,
              budget_from:Annotated[int|None,Query(ge=0,le=MAX_BUDGET)]=None,
              budget_to:Annotated[int|None,Query(ge=0,le=MAX_BUDGET)]=None):
     if budget_from is not None and budget_to is not None and budget_from>budget_to:error(422,'Le budget minimum ne peut pas dépasser le maximum')
@@ -1325,8 +1330,16 @@ def projects(user=Depends(get_user),q:Annotated[str,Query(max_length=120)]='',
     with authenticated_db(user,write=False) as c:
         rs,discovery=discover_projects(c,user)
         extra={}
+        if user['role']!='professional' and (radius_km or sort=='nearest'):error(422,'Distance réservée aux professionnels.')
+        if user['role']=='requester':
+            centres={r['target']:r for r in c.execute('SELECT target,town,insee FROM commune_centres WHERE owner_id=?',(user['id'],))}
+            for item in rs:
+                centre=centres.get(item['id'])
+                if centre and centre['town']==item['town']:item['confirmed_commune']=centre['insee']
         if user['role']=='professional' and discovery=='ready':
             profile=c.execute('SELECT town,service_areas FROM profiles WHERE user_id=?',(user['id'],)).fetchone()
+            centre=commune_distance.point_for(c,user['id'],0,profile['town'])
+            extra['distance_origin']={'town':profile['town'],'insee':centre['insee'] if centre else None}
             towns=[profile['town'],*json.loads(profile['service_areas'] or '[]')]
             for member in linked_application_profiles(c,user['id']):
                 towns.extend(json.loads(member['service_areas']))
@@ -1340,6 +1353,16 @@ def projects(user=Depends(get_user),q:Annotated[str,Query(max_length=120)]='',
         taxonomy=[dict(r) for r in c.execute('SELECT id,label,group_name,synonyms FROM taxonomy')]
         filtered=filter_projects(rs,taxonomy,q=q,trade=trade,town=town,category=category,timing=timing,status=status,
                                  published_within=published_within,sort=sort,budget_from=budget_from,budget_to=budget_to)
+        if radius_km:
+            extra['unknown_distance']=sum('distance_km' not in row for row in filtered)
+            filtered=[row for row in filtered if row.get('distance_km',float('inf'))<=radius_km]
+        if discovery=='ready' and not any((q,trade,town,category,timing,status,application_scope,published_within,radius_km,budget_from is not None,budget_to is not None)):
+            from project_search import fit_key
+            import heapq
+            picks=heapq.nlargest(3,(row for row in filtered if not row['own_application']),key=fit_key)
+            extra['recommended_ids']=[row['id'] for row in picks]
+        for row in filtered:
+            if 'distance_km' in row:row['distance_km']=round(row['distance_km'],1)
     return {'items':filtered,'search_scope':discovery,**extra}
 
 @app.post('/api/projects/{project_id}/apply',status_code=201)
@@ -1741,6 +1764,7 @@ def account_export(user=Depends(get_user)):
             JOIN projects p ON p.id=a.project_id WHERE p.requester_id=?''',(user['id'],))]
         own_activity=[dict(r) for r in c.execute('SELECT action,target_type,target_id,created_at FROM audit WHERE actor_id=? ORDER BY id DESC',(user['id'],))]
         from saved_searches import serialize as serialize_search
+        own_centres=[dict(r) for r in c.execute('SELECT target,town,insee,lat,lon FROM commune_centres WHERE owner_id=?',(user['id'],))]
         own_alerts=[dict(r) for r in c.execute('''SELECT a.search_id,v.project_id AS seen_project_id FROM search_alerts a
             JOIN saved_searches s ON s.id=a.search_id LEFT JOIN search_alert_seen v ON v.search_id=a.search_id
             WHERE s.owner_id=? ORDER BY a.search_id,v.project_id''',(user['id'],))]
@@ -1760,7 +1784,7 @@ def account_export(user=Depends(get_user)):
             'profile':dict(profile) if profile else None,'beta_interest':dict(interest) if interest else None,
             'own_projects':projects_owned,'own_applications':applications_owned,'own_messages':messages_owned,
             'notification_view':own_view,'own_shared_reviews':own_reviews,'trade_declaration':dict(declaration) if declaration else None,
-            'subscription_simulation':subscription_history,'insurance_sample':sample,'candidate_tracking':own_tracking,'own_notifications':own_notices,'own_activity':own_activity,'own_search_alerts':own_alerts,'own_saved_searches':own_searches,'own_project_favorites':own_favorites,'own_enterprise':dict(own_enterprise) if own_enterprise else None,
+            'subscription_simulation':subscription_history,'insurance_sample':sample,'candidate_tracking':own_tracking,'own_notifications':own_notices,'own_activity':own_activity,'own_commune_centres':own_centres,'own_search_alerts':own_alerts,'own_saved_searches':own_searches,'own_project_favorites':own_favorites,'own_enterprise':dict(own_enterprise) if own_enterprise else None,
             'own_linked_artisans':own_linked_artisans,'own_drafts':own_drafts,'own_photos':own_photos,'own_reports':own_reports,'own_support':own_support,'own_showcases':own_showcases,'own_feedback':own_feedback}
 
 @app.delete('/api/beta-interest')
@@ -2189,6 +2213,7 @@ def candidate_reviews(c,aid):
 from features_v4 import install
 from support_cases import install as install_support
 from professional_showcase import install as install_showcase
+import commune_distance
 from saved_searches import install as install_saved_searches
 from project_favorites import install as install_favorites
 from demo_access import install as install_demo_access
@@ -2204,6 +2229,7 @@ with initialization:
     install(sys.modules[__name__])
     install_support(sys.modules[__name__])
     install_showcase(sys.modules[__name__])
+    commune_distance.install(sys.modules[__name__])
     install_saved_searches(sys.modules[__name__])
     install_favorites(sys.modules[__name__])
     install_demo_access(sys.modules[__name__])

@@ -441,6 +441,47 @@ function matchExplanation(p){
   return el('p',{class:'match-reason small',text:who+' : '+p.match.trades.map(t=>trades[t]||t).join(' · ')+' ; commune couverte : '+p.match.town+'.'});
 }
 const timingNames={flexible:'Date flexible',month:'Dans le mois',quarter:'Dans les trois mois',urgent:'Dès que possible'};
+function distanceText(p){
+ if(!Number.isFinite(p.distance_km))return '';
+ return ' · ≈ '+p.distance_km.toLocaleString('fr-FR',{maximumFractionDigits:1})+' km à vol d’oiseau';
+}
+function communeControl(target,town,insee,valid,refresh){
+ const summary=el('summary',{text:insee?'Commune confirmée · '+town+' ('+insee+')':target?'Confirmer la commune du chantier':'Confirmer mon point de départ · '+town});
+ const root=el('details',{class:'commune-control'},summary);
+ const postal=field('Code postal de '+town,'postal','text',{minlength:5,maxlength:5,placeholder:'5 chiffres'});
+ const input=postal.querySelector('input');input.setAttribute('inputmode','numeric');input.setAttribute('pattern','[0-9]{5}');input.setAttribute('autocomplete','off');
+ const submit=el('button',{type:'submit',class:'primary',text:'Confirmer la commune'});
+ const status=el('p',{class:'hint',role:'status'});
+ const form=el('form',{},postal,submit);
+ const remove=button('Retirer la confirmation',()=>change(true));
+ async function change(deleting){
+  if(!valid()||submit.disabled)return;
+  submit.disabled=remove.disabled=true;status.textContent=deleting?'Suppression…':'Vérification de la commune…';
+  const ok=await action(()=>api('/commune-centres/'+target,deleting?{method:'DELETE'}:{method:'POST',body:{town,postal:input.value}}),deleting?'Confirmation retirée.':'Commune confirmée.');
+  if(!valid())return;
+  submit.disabled=remove.disabled=false;status.textContent=ok?'':($('#alert').textContent||'Confirmation impossible. Réessayez.');
+  if(ok){input.value='';await refresh()}
+ }
+ form.addEventListener('submit',e=>{e.preventDefault();return change(false)});
+ root.append(el('p',{class:'small',text:target?'Permettez aux professionnels autorisés d’estimer la distance entre les deux communes.':'Les distances partent du centre de votre commune principale, y compris pour les missions des profils liés.'}),
+  el('p',{class:'hint',text:'Seul le code postal est transmis à geo.api.gouv.fr. UCP conserve le centre de la commune et son code INSEE. Aucune adresse précise ni position GPS.'}),form,status);
+ if(insee)root.append(remove);
+ return root;
+}
+function drawRecommendations(box,data){
+ clear(box);box.hidden=true;
+ const items=new Map(data.items.map(p=>[p.id,p]));
+ const picks=(data.recommended_ids||[]).map(id=>items.get(id)).filter(p=>p&&!p.own_application&&p.status==='open');
+ if(!picks.length)return;
+ box.hidden=false;
+ box.append(el('h2',{text:'Chantiers recommandés'}),el('p',{class:'small muted',text:'Sans candidature de votre compte, par part de métiers couverts par un même profil, puis par proximité connue et date de publication.'}));
+ for(const p of picks){
+  const copy=el('div',{},el('strong',{text:p.title}),el('p',{class:'small',text:p.town+distanceText(p)}));
+  if(p.coverage)copy.append(el('p',{class:'hint',text:'Métiers couverts · '+p.coverage.covered+' sur '+p.coverage.requested}));
+  const open=button('Voir le chantier',()=>projectDetail(p));open.setAttribute('aria-label','Consulter '+p.title+' à '+p.town);
+  box.append(el('div',{class:'recommended-project'},copy,open));
+ }
+}
 async function renderProfessionalHome(n){
  if(appState.user.role!=='professional')throw Error('Cette vue est réservée à l’espace professionnel.');
  const epoch=renderEpoch;
@@ -467,6 +508,8 @@ async function renderProfessionalHome(n){
  priority.insertAdjacentElement('afterend',quick);
  const alertBox=el('section',{class:'panel search-alerts',hidden:true,'aria-label':'Alertes de chantier'});
  quick.insertAdjacentElement('afterend',alertBox);
+ const recommendations=el('section',{class:'panel recommendations',hidden:true,'aria-label':'Chantiers recommandés'});
+ alertBox.insertAdjacentElement('afterend',recommendations);
  function refreshQuick(){
   for(const metric of quickMetrics){
    const ready=!!snapshot[metric.key],broken=quickErrors.has(metric.key);
@@ -572,6 +615,7 @@ async function renderProfessionalHome(n){
   try{
    const data=await api(path);if(epoch!==renderEpoch)return false;
    const key=path.split('?')[0].replace('/my-','/').slice(1);snapshot[key]=data;quickErrors.delete(key);
+   if(key==='projects')drawRecommendations(recommendations,data);
    if(key==='notifications')drawSearchAlerts(alertBox,data.search_alerts,()=>epoch===renderEpoch,()=>load(target,path));
    clear(target.content);target.draw(data,target.content);refreshQuick();updatePriority();return {ok:true};
   }catch(e){
@@ -619,6 +663,14 @@ async function renderProjects(n){
     n.append(empty(initial.search_scope==='profile_required'?'Complétez votre profil.':'Votre profil attend son examen.',
       'Les métiers, les communes et l’autorisation de test déterminent les missions que vous pouvez consulter.','Vérifier mon profil',()=>go('profile')));return;
   }
+  const validDistance=()=>epoch===renderEpoch&&appState.user?.id===owner;
+  if(!req&&initial.distance_origin){
+   const origin=initial.distance_origin;
+   n.append(communeControl(0,origin.town,origin.insee,validDistance,()=>{
+    if(form.checkValidity())appState.projectFilters={owner,values:formValue(form)};
+    return go('projects',{fromHistory:true});
+   }));
+  }
   const saved=appState.projectFilters?.owner===owner?appState.projectFilters.values:{};
   const form=el('form',{class:'project-search',role:'search','aria-label':'Rechercher les projets'});
   const q=field(req?'Rechercher dans mes annonces':'Mots-clés','q','search',{value:saved.q||'',maxlength:120,required:false,placeholder:req?'Ex. Ma salle de bains':'Ex. Carrelage, rénovation, salle de bains…'});
@@ -632,6 +684,7 @@ async function renderProjects(n){
    el('div',{class:'search-grid'},
     req?select('Statut','status',{'':'Tous mes projets',awaiting_review:'Candidatures à examiner',unreviewed:'Examen à confirmer',saved_candidates:'Avec favoris privés',feedback_available:'Retour privé à donner',feedback_saved:'Retour privé enregistré',open:'Ouverts',selected:'Professionnel sélectionné',closed:'Terminés',cancelled:'Annulés',suspended:'Suspendus'}):null,
     !req?select('Ma candidature','application_scope',{'':'Tous les chantiers','unapplied':'Chantiers sans candidature de mon compte','applied':'Chantiers où j’ai déjà candidaté'}):null,
+    !req?select('Rayon à vol d’oiseau','radius_km',{'':'Sans limite',...Object.fromEntries([...new Set([5,10,15,20,25,30,50,75,100,150,200,300,500,Number(saved.radius_km)].filter(Boolean))].map(k=>[k,k+' km']))}):null,
     !req?select('Catégorie','category',{'':'Toutes les catégories',...Object.fromEntries(groups.map(t=>[t,t]))}):null,
     !req?select('Début souhaité','timing',{'':'Tous les délais',...timingNames}):null,
     !req?select('Publication','published_within',{'':'Toutes les dates','1':'Dernières 24 heures','7':'Sept derniers jours','30':'Trente derniers jours'}):null,
@@ -639,7 +692,7 @@ async function renderProjects(n){
     !req?amountField('Budget recherché · maximum (€)','budget_to',saved.budget_to):null,
     !req?el('p',{class:'hint budget-filter-note',text:'Le budget annoncé doit recouper votre plage. Les projets sans budget sont exclus lorsque ce filtre est actif.'}):null));
   advanced.open=Object.entries(saved).some(([k,v])=>v&&(req?k==='status':!['q','sort','trade','town'].includes(k)));
-  const order=select('Trier','sort',{newest:'Plus récents',oldest:'Plus anciens',...(!req?{best_fit:'Meilleure correspondance'}:{})});order.querySelector('select').value=saved.sort||'newest';
+  const order=select('Trier','sort',{newest:'Plus récents',oldest:'Plus anciens',...(!req?{best_fit:'Meilleure correspondance',nearest:'Plus proches'}:{})});order.querySelector('select').value=saved.sort||'newest';
   function filterOwnProjects(status){
    if(!req||epoch!==renderEpoch||appState.user?.id!==owner)return;
    for(const c of form.querySelectorAll('input,select'))c.value=c.name==='sort'?'newest':'';
@@ -678,13 +731,20 @@ async function renderProjects(n){
    form.addEventListener('change',syncShortcuts);
    syncShortcuts();
   }
-  n.append(form,shortcuts,count,list);
-  if(!req)n.append(el('p',{class:'hint',text:'La commune correspond aux zones déclarées de votre profil ou d’un profil lié actif. Aucun rayon ni temps de trajet n’est calculé.'}));
-  function draw(rows){
-    clear(list);count.textContent=rows.length+' projet'+(rows.length>1?'s':'')+' selon vos critères'+(appState.projectFilters?.values?.sort==='best_fit'?' · Priorité aux chantiers sans candidature, puis à la part des métiers couverts par un même profil et enfin aux plus récents.':'');
+  const widen=button('Retirer seulement le rayon',()=>{form.querySelector('[name=radius_km]').value='';action(()=>load())});
+  widen.hidden=true;
+  n.append(form,shortcuts,count,...(req?[]:[widen]),list);
+  if(!req)form.append(el('p',{class:'hint',text:'Distances à vol d’oiseau entre les centres des communes confirmées, dans vos zones autorisées. Le rayon exclut les distances inconnues. Le tri par proximité les place en dernier.'}));
+  function draw(rows,meta={}){
+    clear(list);count.textContent=rows.length+' projet'+(rows.length>1?'s':'')+' selon vos critères'+(appState.projectFilters?.values?.sort==='best_fit'?' · Priorité aux chantiers sans candidature, puis aux métiers couverts par un même profil, à la proximité connue et à la date.':'');
+    const current=appState.projectFilters?.owner===owner?appState.projectFilters.values:{};
+    widen.hidden=!current.radius_km;
+    if(!req&&(current.radius_km||current.sort==='nearest')&&!initial.distance_origin?.insee)count.textContent+=' · Confirmez votre commune de départ en haut de page pour calculer les distances.';
+    if(meta.unknown_distance)count.textContent+=' · '+(meta.unknown_distance===1?'Un chantier exclu car sa distance est inconnue.':meta.unknown_distance+' chantiers exclus car leur distance est inconnue.');
     for(const p of rows){
       const info=el('div',{},el('div',{class:'line'},projectBadge(p),intakeBadge(p),p.hidden?el('span',{class:'chip red',text:'En modération'}):null),
-        el('h3',{text:p.title}),req&&p.pending_review_count>0?el('span',{class:'chip violet',text:Number.isInteger(p.unreviewed_count)?p.pending_review_count+' en attente de décision':p.pending_review_count===1?'1 candidature à examiner':p.pending_review_count+' candidatures à examiner'}):null,el('p',{text:p.town+' · '+tradeNames(p)}),el('p',{class:'small muted',text:'Début souhaité : '+(timingNames[p.timing]||'Date flexible')}),el('p',{class:'small muted',text:'Budget indicatif : '+budgetText(p)}),!req?matchExplanation(p):null);
+        el('h3',{text:p.title}),req&&p.pending_review_count>0?el('span',{class:'chip violet',text:Number.isInteger(p.unreviewed_count)?p.pending_review_count+' en attente de décision':p.pending_review_count===1?'1 candidature à examiner':p.pending_review_count+' candidatures à examiner'}):null,el('p',{text:p.town+distanceText(p)+' · '+tradeNames(p)}),el('p',{class:'small muted',text:'Début souhaité : '+(timingNames[p.timing]||'Date flexible')}),el('p',{class:'small muted',text:'Budget indicatif : '+budgetText(p)}),!req?matchExplanation(p):null);
+      if(req&&p.status==='open'&&!p.hidden&&!p.suspended)info.append(communeControl(p.id,p.town,p.confirmed_commune,validDistance,()=>go('projects',{fromHistory:true})));
       if(!req&&p.coverage?.requested>1)info.append(el('p',{class:'small',text:'Meilleur profil · '+p.coverage.covered+' métier'+(p.coverage.covered>1?'s':'')+' sur '+p.coverage.requested+' demandés'}));
       if(req&&p.pending_review_count&&Number.isInteger(p.unreviewed_count))info.append(el('p',{class:'small',text:(p.pending_review_count-p.unreviewed_count)+' examen(s) confirmé(s) · '+p.saved_count+' favori(s) privé(s)'}));
       list.append(el('article',{class:'project-row',id:'listed-project-'+p.id},el('div',{class:'project-icon'},icon('projects')),info,
@@ -701,7 +761,7 @@ async function renderProjects(n){
     const turn=++seq,values=formValue(form),params=new URLSearchParams();
     for(const [k,v] of Object.entries(values))if(v)params.set(k,v);
     try{const result=await api('/projects'+(params.size?'?'+params.toString():''));
-      if(epoch===renderEpoch&&turn===seq){appState.projectFilters={owner,values};draw(result.items)}return result;
+      if(epoch===renderEpoch&&turn===seq){appState.projectFilters={owner,values};draw(result.items,result)}return result;
     }catch(e){if(epoch===renderEpoch)count.textContent='Recherche non appliquée : les résultats précédents sont conservés ; corrigez les critères ou réessayez.';throw e}
   }
   form.addEventListener('submit',e=>{e.preventDefault();action(()=>load())});
@@ -759,7 +819,7 @@ async function renderFavorites(n){
  for(const item of data.items){
   const p=item.available?item.project:{id:item.project_id,is_favorite:true};
   const row=el('article',{class:'project-row',id:'listed-project-'+p.id}),content=el('div');
-  if(item.available)content.append(el('h3',{text:p.title}),el('p',{text:p.town+' · '+tradeNames(p)}),el('p',{class:'small muted',text:'Budget indicatif : '+budgetText(p)}),timingNames[p.timing]?el('p',{class:'small',text:'Début souhaité · '+timingNames[p.timing]}):null,matchExplanation(p));
+  if(item.available)content.append(el('h3',{text:p.title}),el('p',{text:p.town+distanceText(p)+' · '+tradeNames(p)}),el('p',{class:'small muted',text:'Budget indicatif : '+budgetText(p)}),timingNames[p.timing]?el('p',{class:'small',text:'Début souhaité · '+timingNames[p.timing]}):null,matchExplanation(p));
   else content.append(el('h3',{text:'Projet indisponible'}),el('p',{class:'hint',text:'Ce projet ne peut plus être consulté avec vos profils actuels. Son contenu n’est pas conservé dans le favori.'}));
   row.append(el('div',{class:'project-icon'},icon('projects')),content,el('div',{class:'row-actions'},item.available?button('Voir le projet →',()=>projectDetail(p),'outline project-open'):null,item.available?applicationTrackingLink(p):null,favoriteButton(p,valid,()=>{row.remove();rows.delete(row);count();const next=list.querySelector('.project-row:not([hidden]) button');if(next)next.focus();else if(rows.size)reset.focus();else focusPageHeading()})));list.append(row);
   rows.set(row,{p:item.available?p:null,keywords:item.available?normalize([p.title,p.town,tradeNames(p)].join(' ')):''});
@@ -774,13 +834,13 @@ function drawSearchAlerts(host,feed,valid,reload){
   el('p',{class:'small muted',text:total?'Un chantier peut figurer dans plusieurs recherches. Marquez les résultats vus pour chaque recherche indépendamment des notifications.':'Aucun nouveau chantier pour vos recherches actives.'}));
  let expanded=false;
  for(const group of feed.groups){
-  const block=el('details',{class:'alert-group'},el('summary',{text:group.label+' · '+group.count}));
+  const block=el('details',{class:'alert-group'},el('summary',{text:group.label+(group.radius_km?' · '+group.radius_km+' km':'')+' · '+group.count}));
   if(group.count&&!expanded){block.open=true;expanded=true}
-  if(!group.count)block.append(el('p',{class:'hint',text:'Cette alerte est active. Aucun chantier à consulter pour le moment.'}));
+  if(!group.count)block.append(el('p',{class:'hint',text:group.radius_km?'Cette alerte exige deux communes confirmées. Vérifiez votre point de départ dans la recherche.':'Cette alerte est active. Aucun chantier à consulter pour le moment.'}));
   for(const p of group.items){
    const open=button('Voir le chantier',()=>{if(valid())return projectDetail(p)});
    open.setAttribute('aria-label','Voir le chantier '+p.title+' à '+p.town);
-   block.append(el('div',{class:'alert-project'},el('div',{},el('strong',{text:p.title}),el('p',{class:'small muted',text:p.town+' · '+(timingNames[p.timing]||'Date flexible')})),open));
+   block.append(el('div',{class:'alert-project'},el('div',{},el('strong',{text:p.title}),el('p',{class:'small muted',text:p.town+distanceText(p)+' · '+(timingNames[p.timing]||'Date flexible')})),open));
   }
   if(group.items.length){
    const seen=button(group.items.length===1?'Marquer ce chantier comme vu':'Marquer les '+group.items.length+' affichés comme vus',async()=>{
@@ -848,7 +908,7 @@ function renderSavedSearches(n,searchForm,load,valid){
  saveForm.addEventListener('submit',async e=>{
   e.preventDefault();if(!valid()||!searchForm.reportValidity())return;
   const raw=formValue(searchForm),criteria={};
-  for(const key of ['q','trade','town','application_scope','category','timing','published_within','sort','budget_from','budget_to'])if(raw[key])criteria[key]=['published_within','budget_from','budget_to'].includes(key)?Number(raw[key]):raw[key];
+  for(const key of ['q','trade','town','application_scope','category','timing','published_within','radius_km','sort','budget_from','budget_to'])if(raw[key])criteria[key]=['published_within','radius_km','budget_from','budget_to'].includes(key)?Number(raw[key]):raw[key];
   const result=await action(()=>api('/saved-searches',{method:'POST',body:{label:formValue(saveForm).label,criteria}}),'Critères enregistrés dans votre compte.');
   if(result&&valid()){saveForm.reset();await refresh(result.id)}
  });
@@ -3453,7 +3513,7 @@ const guidedHelp=(window.UCPAssistantAI||window.UCPGuidedHelp)?.create({
   const allowed=new Set(catalog.filter(t=>t.active!==false).map(t=>t.id));
   if(filters.trade&&!allowed.has(filters.trade))return false;
   const values={};
-  for(const k of ['q','trade','town','timing','published_within','budget_from','budget_to','sort'])if(filters[k]!=null&&filters[k]!=='')values[k]=filters[k];
+  for(const k of ['q','trade','town','timing','published_within','radius_km','budget_from','budget_to','sort'])if(filters[k]!=null&&filters[k]!=='')values[k]=filters[k];
   appState.projectFilters={owner:actor.id,values};
   $('#dialog').close();await go('projects');return true;
  },

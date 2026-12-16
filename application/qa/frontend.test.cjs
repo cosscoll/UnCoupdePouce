@@ -749,7 +749,7 @@ test('search sends combined criteria to server, explains the applying profile an
   submit(x.w,'.project-search');await tick();
   assert.ok(x.calls.some(c=>c.url.includes('q=fuite&trade=plomberie&town=Toulouse&timing=urgent&published_within=7&sort=oldest')));
   assert.match(x.w.document.querySelector('.match-reason').textContent,/Équipe test.*Plomberie.*Toulouse/);
-  assert.match(x.w.document.querySelector('#view').textContent,/Aucun rayon/);
+  assert.match(x.w.document.querySelector('#view').textContent,/Le rayon exclut les distances inconnues/);
   [...x.w.document.querySelectorAll('.project-search button')].find(b=>b.textContent==='Effacer les filtres').click();await tick();
   assert.ok(x.calls.some(c=>c.url==='/api/projects?sort=newest'));assert.equal(x.w.document.querySelector('[name=q]').value,'');
  }finally{x.close()}
@@ -2317,9 +2317,9 @@ test('beta feedback preserves form contents after a server error',async()=>{
 
 test('UX release: clearly labelled 2026-12-15 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
- assert.match(html,/Alertes de chantier · 16 décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-alertes-20261216'));
- assert.ok(html.includes('/assets/style.css?v=ucp-alertes-20261216'));
+ assert.match(html,/Recherche par distance · 16 décembre 2026/);
+ assert.ok(html.includes('/assets/app.js?v=ucp-rayon-20261216'));
+ assert.ok(html.includes('/assets/style.css?v=ucp-rayon-20261216'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
  }
@@ -3544,5 +3544,42 @@ test('pro can choose an empty service town and switch a private search alert on 
   assert.equal(posts.length,2);
   assert.equal(posts[0].body.operation,'enable');assert.equal(posts[1].body.revision,'current');
   assert.ok(savedButton(x.w,'Activer l’alerte'));
+ }finally{x.close()}
+});
+
+test('radius is numeric in private saved searches and can be dropped independently',async()=>{
+ const x=await boot({'/api/session':savedProSession,
+  '/api/projects':{items:[],search_scope:'ready',distance_origin:{town:'Toulouse',insee:'31555'}},
+  '/api/projects?radius_km=25&sort=nearest':{items:[],unknown_distance:1},
+  '/api/projects?sort=nearest':{items:[]},
+  'POST /api/saved-searches':c=>({id:9,...c.body})});
+ try{
+  const w=x.w,d=w.document;
+  d.querySelector('.project-search [name=radius_km]').value='25';
+  d.querySelector('.project-search [name=sort]').value='nearest';
+  submit(w,'.project-search');await tick();
+  assert.match(d.querySelector('#view').textContent,/distance est inconnue/);
+  input(w,'.saved-searches [name=label]','Mes environs');submit(w,'.saved-searches form');await tick();
+  assert.equal(x.calls.find(c=>c.method==='POST').body.criteria.radius_km,25);
+  [...d.querySelectorAll('button')].find(b=>b.textContent==='Retirer seulement le rayon').click();await tick();
+  assert.ok(x.calls.some(c=>c.url==='/api/projects?sort=nearest'));
+ }finally{x.close()}
+});
+
+test('confirmation uses only the declared town and five digits and supports removal',async()=>{
+ let insee=null;
+ const x=await boot({'/api/session':savedProSession,
+  '/api/projects':()=>({items:[],search_scope:'ready',distance_origin:{town:'Toulouse',insee}}),
+  'POST /api/commune-centres/0':()=>{insee='31555';return {ok:true,insee}},
+  'DELETE /api/commune-centres/0':()=>{insee=null;return {ok:true}}});
+ try{
+  const w=x.w,d=w.document;
+  input(w,'.commune-control input','31000');submit(w,'.commune-control form');await tick();await tick();
+  const post=x.calls.find(c=>c.method==='POST');
+  assert.deepEqual(post.body,{town:'Toulouse',postal:'31000'});
+  assert.match(d.querySelector('.commune-control summary').textContent,/31555/);
+  [...d.querySelectorAll('.commune-control button')].find(b=>b.textContent==='Retirer la confirmation').click();await tick();await tick();
+  assert.equal(insee,null);
+  assert.ok(x.calls.some(c=>c.method==='DELETE'&&c.url==='/api/commune-centres/0'));
  }finally{x.close()}
 });

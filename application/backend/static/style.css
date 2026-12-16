@@ -711,3 +711,14 @@ body[data-space=professional] .home-priority .eyebrow{color:#a04608}
  .search-alerts button,.saved-searches button{width:100%}
 }
 .search-alerts summary{cursor:pointer;padding-block:.7rem;font-weight:600}
+
+.commune-control{border:1px solid var(--line);border-radius:12px;padding:.65rem 1rem;margin-block:.6rem;overflow-wrap:anywhere;max-width:100%}
+.commune-control summary{font-weight:600;color:var(--violet);cursor:pointer;padding-block:.65rem}
+.commune-control form,.recommended-project{display:flex;flex-wrap:wrap;align-items:end;gap:.8rem;margin-block:.7rem}
+.commune-control label{flex:1 1 11rem;min-width:0}
+.commune-control button,.recommendations button{min-height:44px;white-space:normal}
+.recommendations[hidden]{display:none}
+.recommendations{margin-block:1rem}
+.recommended-project{border-top:1px solid var(--line);justify-content:space-between;align-items:center;padding-top:.85rem;overflow-wrap:anywhere}
+.recommended-project p{margin:.25rem 0}
+@media(max-width:600px){.commune-control button,.recommended-project button{width:100%}.commune-control{padding:.45rem .7rem}}

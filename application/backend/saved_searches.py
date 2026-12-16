@@ -17,7 +17,8 @@ class Criteria(BaseModel):
     application_scope:Literal['unapplied','applied']|None=None
     timing:Literal['flexible','month','quarter','urgent']|None=None
     published_within:int|None=Field(default=None,ge=1,le=365,strict=True)
-    sort:Literal['newest','oldest','best_fit']='newest'
+    radius_km:int|None=Field(default=None,ge=1,le=500,strict=True)
+    sort:Literal['newest','oldest','best_fit','nearest']='newest'
     budget_from:int|None=Field(default=None,ge=0,le=MAX_BUDGET,strict=True)
     budget_to:int|None=Field(default=None,ge=0,le=MAX_BUDGET,strict=True)
 
@@ -66,12 +67,14 @@ def alert_feed(m,c,user):
     for r in rows:
         criteria=json.loads(r['payload'])
         if criteria.pop('application_scope',None)=='applied':continue
-        available=(p for p in projects if p['id']>r['since_id'] and not p['own_application']
-                   and (r['id'],p['id']) not in seen)
+        available=[p for p in projects if p['id']>r['since_id'] and not p['own_application']
+                   and (r['id'],p['id']) not in seen]
         matches=filter_projects(available,taxonomy,**criteria)
         unique.update(p['id'] for p in matches)
         groups.append(dict(id=r['id'],label=r['label'],revision=r['revision'],count=len(matches),
-                           items=[{k:p[k] for k in ('id','title','town','created_at','timing')} for p in matches[:5]]))
+                           radius_km=criteria.get('radius_km'),
+                           items=[{k:p[k] for k in ('id','title','town','created_at','timing')} |
+                                  ({'distance_km':round(p['distance_km'],1)} if 'distance_km' in p else {}) for p in matches[:5]]))
     return {'search_alerts':dict(groups=groups,total=len(unique))}
 
 
