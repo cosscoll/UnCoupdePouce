@@ -76,7 +76,7 @@ async function go(v,options={}){
  const token=renderEpoch+1;
  const conversationId=v==='conversations'?options.conversationId:null;
  const applicationId=v==='applications'?options.applicationId:null;
- await render({conversationId,applicationId,supportTicketId:options.supportTicketId,returnApplicationId:options.returnApplicationId,memberId:options.memberId,applicationFilters:options.applicationFilters,fromNotice:options.fromNotice===true});
+ await render({showUnread:options.showUnread===true,conversationId,applicationId,supportTicketId:options.supportTicketId,returnApplicationId:options.returnApplicationId,memberId:options.memberId,applicationFilters:options.applicationFilters,fromNotice:options.fromNotice===true});
  if(token===renderEpoch){
   const chatHeading=conversationId&&$('#view .chat h3');
   const application=applicationId&&document.getElementById('application-'+applicationId);
@@ -260,6 +260,7 @@ function menu(){
  }
 }
 async function render(options={}){
+ foregroundNotices.session();
  guidedHelp?.sync();const hasAssistant=!!appState.user&&['requester','professional'].includes(appState.user.role);$('#chatbot-launcher').hidden=!hasAssistant;
  ++chatEpoch;const epoch=++renderEpoch;clearInterval(chatTimer);chatTimer=null;const u=appState.user;
  $('#anonymous').hidden=!!u;$('#dashboard').hidden=!u;$('#account-actions').hidden=true;$('#beta-help').hidden=!!u&&!['requester','professional'].includes(u.role);
@@ -2502,14 +2503,142 @@ function notificationShortcut(note){
   else go(destination.view,{conversationId,applicationId,fromNotice:true});
  },'outline');
 }
-async function renderNotifications(n){
+// The opt-in is scoped to this page and account. No background subscription or stored device ID.
+const foregroundNotices=(()=>{
+ let active=null,view=null;
+ const tag='ucp-private-notice';
+ const supported=()=>window.isSecureContext&&'Notification' in window&&'serviceWorker' in navigator&&typeof Notification.requestPermission==='function';
+ const live=s=>!!s&&s===active&&s.actor===appState.user&&s.session===appState.csrf;
+ function refresh(){
+  if(view?.actor===appState.user&&view?.epoch===renderEpoch)view.paint();
+ }
+ function badge(value){
+  const node=$('#signal-shortcut');
+  if(!node)return;
+  node.hidden=!live(active)||!value;
+  node.textContent=node.hidden?'':value===1?'1 notification non lue':value+' notifications non lues';
+ }
+ function stop(){
+  const s=active;active=null;
+  if(s)clearTimeout(s.timer);
+  badge(0);refresh();
+ }
+ function schedule(s,delay=30000){
+  if(!live(s))return;
+  clearTimeout(s.timer);
+  if(!document.hidden&&navigator.onLine!==false)s.timer=setTimeout(()=>poll(s),delay);
+ }
+ async function display(s,test=false){
+  if(!live(s)||document.hidden||s.muted)return;
+  try{
+   if(!supported()||Notification.permission!=='granted')throw Error();
+   const registration=await navigator.serviceWorker.getRegistration('/');
+   if(!live(s)||document.hidden||s.muted)return;
+   if(!registration?.active||!registration.showNotification)throw Error();
+   await registration.showNotification('Un Coup de Pouce',{tag,body:test?'Les alertes de cet appareil fonctionnent.':'Une nouvelle notification vous attend dans UCP.',icon:'/assets/icons/apple-180.png'});
+  }catch{
+   if(live(s)){s.system=false;s.note='Affichage système indisponible. Le compteur UCP reste actif.';refresh()}
+  }
+ }
+ async function poll(s){
+  if(!live(s)||s.busy||document.hidden||navigator.onLine===false)return;
+  s.busy=true;
+  try{
+   const next=s.last===null?'':'?after='+s.last+'&revision='+encodeURIComponent(s.revision);
+   const data=await api('/notification-signal'+next);
+   if(!live(s))return;
+   if(data.owner!==s.actor.id){stop();return}
+   if(!Number.isSafeInteger(data.latest)||!data.settings||!Number.isInteger(data.unread))throw Error();
+   const fresh=s.last!==null&&data.latest>s.last&&s.revision===data.settings.revision&&data.fresh&&!data.muted;
+   s.revision=data.settings.revision;s.last=data.latest;s.muted=data.muted;s.failed=false;
+   badge(data.unread);
+   if(fresh&&!document.hidden){
+    if(s.system)await display(s);
+    if(live(s)&&!s.system)s.note='Nouvelle activité disponible dans UCP.';
+   }
+  }catch(err){if(live(s)){if(err.status===403)stop();else s.failed=true}}
+  finally{s.busy=false;if(live(s)){refresh();schedule(s,s.failed?60000:30000)}}
+ }
+ function start(system=false){
+  stop();
+  const s=active={actor:appState.user,session:appState.csrf,last:null,revision:'',system,note:''};
+  refresh();return poll(s);
+ }
+ function resume(){
+  if(!live(active))return;
+  clearTimeout(active.timer);refresh();
+  if(!document.hidden&&navigator.onLine!==false)poll(active);
+ }
+ document.addEventListener('visibilitychange',resume);
+ window.addEventListener('online',resume);
+ window.addEventListener('offline',resume);
+ window.addEventListener('pagehide',stop);
+ function mount(host,settings,topics){
+  const actor=appState.user,epoch=renderEpoch;
+  if(!settings||!actor)return;
+  const old=host.querySelector('details');
+  if(old&&old.dataset.revision===settings.revision)return;
+  const box=el('details',{class:'signal-settings'});
+  box.dataset.revision=settings.revision;box.open=!!old?.open;
+  const state=el('p',{class:'status-note',role:'status'});
+  const controls=el('div',{class:'signal-actions'});
+  const valid=()=>actor===appState.user&&epoch===renderEpoch&&view?.box===box;
+  const counter=button('Activer le compteur',()=>valid()&&start());
+  const enable=button('Autoriser les alertes sur cet appareil',async()=>{
+   if(!valid()||enable.disabled)return;
+   enable.disabled=true;
+   try{
+    const ok=Notification.permission==='granted'||await Notification.requestPermission()==='granted';
+    if(!valid())return;
+    if(ok)await start(true);
+    else{refresh();state.textContent='Autorisation non accordée. Les notifications restent accessibles dans UCP.'}
+   }catch{if(valid())state.textContent='Autorisation impossible. Vous pouvez choisir le compteur UCP.'}
+   finally{enable.disabled=false}
+  },'primary');
+  const disable=button('Arrêter le suivi',()=>valid()&&stop());
+  const test=button('Envoyer une alerte de test',()=>valid()&&display(active,true));
+  controls.append(counter,enable,test,disable);
+  function paint(){
+   const s=live(active)?active:null,available=supported()&&Notification.permission!=='denied';
+   counter.hidden=!!s;disable.hidden=!s;enable.hidden=!available||!!s?.system;test.hidden=!s?.system||!!s.muted||s.last===null;
+   const mode=s?.system?'Alertes système et compteur actifs.':s?'Compteur actif.':'Suivi désactivé.';
+   const detail=!s?'':navigator.onLine===false?'Hors connexion.':s.failed?'Actualisation impossible. Nouvelle tentative dans une minute.':s.last===null?'Synchronisation…':s.muted?'Plage silencieuse en cours.':s.note;
+   state.textContent=[mode,detail,!available?'Les alertes système sont bloquées ou indisponibles. Vous pouvez utiliser le compteur.':''].filter(Boolean).join(' ');
+  }
+  view={actor,epoch,box,paint};paint();
+  const checks=Object.keys(topics).filter(k=>k!=='all').map(k=>[k,el('input',{type:'checkbox',checked:settings.topics.includes(k)})]);
+  const quiet=el('input',{type:'checkbox',checked:!!settings.start});
+  const from=el('input',{type:'time',value:settings.start||'22:00',required:true});
+  const to=el('input',{type:'time',value:settings.end||'08:00',required:true});
+  const hours=el('div',{class:'signal-hours'},el('label',{},'Début',from),el('label',{},'Fin',to));
+  function sync(){hours.hidden=from.disabled=to.disabled=!quiet.checked}
+  quiet.addEventListener('change',sync);sync();
+  const form=el('form',{},el('fieldset',{},el('legend',{text:'Sujets des alertes système'}),
+   ...checks.map(([k,input])=>el('label',{class:'signal-check'},input,topics[k]))),
+   el('label',{class:'signal-check'},quiet,'Plage silencieuse · heure de Paris'),hours,
+   el('p',{class:'hint',text:'Ces réglages sont enregistrés pour votre compte. Le compteur inclut toutes les notifications non lues. Les alertes de recherche restent dans UCP.'}),
+   el('button',{type:'submit',class:'outline',text:'Enregistrer mes préférences'}));
+  form.addEventListener('submit',async e=>{
+   e.preventDefault();if(!valid())return;
+   const body={topics:checks.filter(([,input])=>input.checked).map(([k])=>k),revision:settings.revision,
+    start:quiet.checked?from.value:null,end:quiet.checked?to.value:null};
+   const saved=await action(()=>api('/account/notification-signal',{method:'PUT',body}),'Préférences enregistrées.');
+   if(saved&&valid()){mount(host,saved,topics);if(live(active))resume()}
+  });
+  box.append(el('summary',{text:'Alertes sur cet appareil et heures silencieuses'}),state,
+   el('p',{class:'small',text:'Après activation, UCP vérifie les nouveautés toutes les 30 secondes dans cet onglet visible. Le suivi s’arrête au rechargement, à la fermeture ou à la déconnexion. Les alertes système ne contiennent aucun nom ni message.'}),controls,form);
+  host.replaceChildren(box);
+ }
+ return {mount,badge,stop,session(){if(active&&!live(active))stop();if(view?.actor!==appState.user)view=null}};
+})();
+async function renderNotifications(n,{showUnread=false}={}){
  const epoch=renderEpoch,actor=appState.user,valid=()=>epoch===renderEpoch;
  n.append(heading('Votre actualité UCP.','Retrouvez les candidatures, sélections, messages et réponses de l’assistance.'));
  const count=el('p',{class:'status-note','aria-live':'polite',text:'Chargement du compteur…'});
  const filter=field('Afficher les notifications','notification_filter','select',{required:false,options:{all:'Toutes',unread:'Non lues'}}),select=filter.querySelector('select');
  const topics={all:'Tous les sujets',projects:'Chantiers et candidatures',messages:'Messagerie',support:'Assistance',account:'Compte et accès'};
  const topicField=field('Sujet','notification_topic','select',{required:false,options:topics}),topic=topicField.querySelector('select');
- const initial=actor.notification_view;
+ const initial=showUnread?{topic:'all',unread_only:true}:actor.notification_view;
  if(initial&&Object.hasOwn(topics,initial.topic))topic.value=initial.topic;
  if(initial?.unread_only)select.value='unread';
  const savedInfo=el('p',{class:'small muted',role:'status'});
@@ -2532,8 +2661,10 @@ async function renderNotifications(n){
   const suffix=(appliedTopic==='all'?'?':'?topic='+appliedTopic+'&')+'through_id='+firstId;
   const result=await action(()=>api('/notifications/read-all'+suffix,{method:'POST'}));if(result&&valid())await load(true)});markAll.disabled=true;
  const alertBox=el('section',{class:'panel search-alerts',hidden:true,'aria-label':'Alertes de chantier'});
- n.append(alertBox,count,el('div',{class:'row'},filter,topicField,button('Actualiser',()=>load(true)),markAll),el('div',{class:'row'},savedInfo,remember),applied,status,list,more);
+ const signalHost=el('div');
+ n.append(signalHost,alertBox,count,el('div',{class:'row'},filter,topicField,button('Actualiser',()=>load(true)),markAll),el('div',{class:'row'},savedInfo,remember),applied,status,list,more);
  function counter(value,scoped){
+  foregroundNotices.badge(value);
   const filtered=appliedTopic!=='all';
   count.textContent=value+' notification(s) non lue(s) au total'+(filtered?' · '+scoped+' pour ce sujet':'');
   markAll.disabled=value===0||!firstId||(filtered&&!scoped);
@@ -2566,7 +2697,7 @@ async function renderNotifications(n){
   try{
    const encoded=query.toString();const data=await api('/notifications'+(encoded?'?'+encoded:''));if(!valid()||token!==requestEpoch)return false;
    if(!Array.isArray(data.items)||!Number.isInteger(data.unread)||(subject!=='all'&&!Number.isInteger(data.topic_unread)))throw Error('Réponse de notifications incomplète');
-   if(reset){drawSearchAlerts(alertBox,data.search_alerts,valid,()=>load(true));clear(list);readers=new Map();firstId=data.items[0]?.id||null}list.querySelector('.notification-empty')?.remove();
+   if(reset){foregroundNotices.mount(signalHost,data.signal_settings,topics);drawSearchAlerts(alertBox,data.search_alerts,valid,()=>load(true));clear(list);readers=new Map();firstId=data.items[0]?.id||null}list.querySelector('.notification-empty')?.remove();
    appliedFilter=choice;appliedTopic=subject;
    markAll.textContent=subject==='all'?'Tout marquer comme lu':'Marquer comme lu · '+topics[subject];
    applied.textContent=choice==='unread'?'Affichage : notifications non lues.':'Affichage : toutes les notifications.';
@@ -3431,6 +3562,7 @@ function clearAccountSession(){
  stopDraft();UCPAnalytics.reset();
  return render();
 }
+$('#signal-shortcut').addEventListener('click',()=>go('notifications',{showUnread:true}));
 $('#logout').addEventListener('click',async()=>{const r=await action(()=>api('/logout',{method:'POST'}));if(r)await clearAccountSession()});
 $('#beta-start').addEventListener('click',openBetaGuide);
 $('#beta-help').addEventListener('click',openBetaGuide);

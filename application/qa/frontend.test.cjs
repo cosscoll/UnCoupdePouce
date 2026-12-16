@@ -2317,9 +2317,9 @@ test('beta feedback preserves form contents after a server error',async()=>{
 
 test('UX release: clearly labelled 2026-12-15 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
- assert.match(html,/Recherche par distance · 16 décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-rayon-20261216'));
- assert.ok(html.includes('/assets/style.css?v=ucp-rayon-20261216'));
+ assert.match(html,/Alertes sur cet appareil · 16 décembre 2026/);
+ assert.ok(html.includes('/assets/app.js?v=ucp-signal-20261216'));
+ assert.ok(html.includes('/assets/style.css?v=ucp-signal-20261216'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
  }
@@ -3581,5 +3581,44 @@ test('confirmation uses only the declared town and five digits and supports remo
   [...d.querySelectorAll('.commune-control button')].find(b=>b.textContent==='Retirer la confirmation').click();await tick();await tick();
   assert.equal(insee,null);
   assert.ok(x.calls.some(c=>c.method==='DELETE'&&c.url==='/api/commune-centres/0'));
+ }finally{x.close()}
+});
+
+test('foreground counter is opt-in and stops without changing inbox preferences',async()=>{
+ const settings={topics:['projects','account'],revision:'',start:null,end:null};
+ const x=await boot({'/api/notifications':{items:[],unread:2,signal_settings:settings},
+  '/api/notification-signal':{owner:1,settings,unread:2,latest:7,fresh:false,muted:false},
+  'PUT /api/account/notification-signal':c=>({...c.body,revision:'updated'})},
+  w=>Object.defineProperty(w.document,'hidden',{value:false}),'http://localhost:8765/#notifications');
+ try{
+  const w=x.w,d=w.document;
+  const control=label=>[...d.querySelectorAll('.signal-actions button')].find(b=>b.textContent===label);
+  assert.ok(d.querySelector('#signal-shortcut').hidden);
+  assert.equal(x.calls.filter(c=>c.url==='/api/notification-signal').length,0);
+  control('Activer le compteur').click();await tick();
+  assert.match(d.querySelector('#signal-shortcut').textContent,/2 notifications/);
+  control('Arrêter le suivi').click();assert.ok(d.querySelector('#signal-shortcut').hidden);
+  d.querySelector('.signal-settings form > label input').click();
+  submit(w,'.signal-settings form');await tick();
+  const write=x.calls.find(c=>c.method==='PUT');
+  assert.equal(write.body.start,'22:00');assert.equal(write.body.end,'08:00');
+  assert.equal(write.url,'/api/account/notification-signal');
+  assert.equal(write.headers['x-ucp-csrf'],'test-token');
+ }finally{x.close()}
+});
+
+test('refusing browser alerts does not start polling or remove the internal inbox',async()=>{
+ const x=await boot({'/api/notifications':{items:[],unread:0,signal_settings:{topics:[],revision:'',start:null,end:null}}},
+  w=>{
+   Object.defineProperty(w,'isSecureContext',{value:true});
+   Object.defineProperty(w.navigator,'serviceWorker',{value:{}});
+   w.Notification={permission:'default',requestPermission:async()=> 'denied'};
+  },'http://localhost:8765/#notifications');
+ try{
+  const d=x.w.document;
+  d.querySelector('.signal-actions .primary').click();await tick();
+  assert.match(d.querySelector('.signal-settings').textContent,/Autorisation non accordée/);
+  assert.ok(d.querySelector('[name=notification_topic]'));
+  assert.ok(!x.calls.some(c=>c.url.startsWith('/api/notification-signal')));
  }finally{x.close()}
 });

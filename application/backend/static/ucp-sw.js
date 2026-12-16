@@ -13,3 +13,10 @@ self.addEventListener('fetch',event=>{
       'Content-Security-Policy':"default-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"}}
   )));
 });
+
+// Open the authenticated inbox separately so an in-progress form is never replaced.
+self.addEventListener('notificationclick',event=>{
+  if(event.notification.tag!=='ucp-private-notice')return;
+  event.notification.close();
+  event.waitUntil(self.clients.openWindow('/#notifications'));
+});
