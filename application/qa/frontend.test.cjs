@@ -2317,9 +2317,9 @@ test('beta feedback preserves form contents after a server error',async()=>{
 
 test('UX release: clearly labelled 2026-12-15 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
- assert.match(html,/Accès et notifications · 15 décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-assistance-20261215'));
- assert.ok(html.includes('/assets/style.css?v=ucp-assistance-20261215'));
+ assert.match(html,/Justificatifs professionnels · 16 décembre 2026/);
+ assert.ok(html.includes('/assets/app.js?v=ucp-justificatifs-20261216'));
+ assert.ok(html.includes('/assets/style.css?v=ucp-justificatifs-20261216'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
  }
@@ -3483,5 +3483,19 @@ test('support thread prevents a stale response after another decision',async()=>
   savedButton(x.w,'Demander un réexamen','#view').click();await tick();
   assert.equal(savedButton(x.w,'Envoyer au support','#dialog').disabled,true);
   assert.ok(savedButton(x.w,'Actualiser le dossier','#dialog'));
+ }finally{x.close()}
+});
+
+test('insurance upload requires fictional data and display consent starts off',async()=>{
+ const x=await boot({'/api/session':savedProSession,'/api/insurance':{eligible:true,proof:null,declaration:{siret:'12345678200010',insurance_until:'2099-12-31',revision:'a'.repeat(32)}}});
+ try{
+  await x.w.proofDialog();
+  const inputs=x.w.document.querySelectorAll('#dialog input[type=checkbox]');
+  assert.equal(inputs.length,2);
+  assert.equal(inputs[0].required,true);
+  assert.equal(inputs[1].required,false);
+  assert.equal(inputs[1].checked,false);
+  assert.equal(x.w.sampleMention({}),null);
+  assert.match(x.w.sampleMention({sample_reviewed_at:'2026-12-16T11:00:00Z'}).textContent,/Aucune couverture réelle vérifiée/);
  }finally{x.close()}
 });

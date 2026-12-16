@@ -23,6 +23,7 @@ import sys
 sys.path.insert(0, str(ROOT))
 from demo_access import DEMO_ROLES
 import trade_registry
+import insurance_proof
 import subscriptions
 from hosting import Hosting, database_url
 from project_budget import Budget, MAX_BUDGET
@@ -300,6 +301,8 @@ NOTIFICATION_TYPES = {
     'project_intake_paused': 'Le demandeur a mis les nouvelles candidatures en pause. Votre candidature est conservée ; les échanges restent soumis aux droits en cours.',
     'project_intake_resumed': 'Le demandeur reçoit de nouveau des candidatures. Votre candidature conserve son état ; les échanges restent soumis aux droits en cours.',
     'new_message': 'Un nouveau message fictif vous attend dans une conversation.',
+    'proof_accepted': 'Votre attestation fictive a été examinée et acceptée pour la simulation.',
+    'proof_rejected': 'Votre attestation fictive doit être remplacée. Consultez le motif dans Mon profil.',
     'support_question': 'Le support attend des précisions de votre part. Répondez dans Assistance.',
     'support_resolved': 'Une réponse à votre demande d’assistance est disponible dans Assistance.',
     'report_resolved': 'Une réponse à votre signalement est disponible dans Assistance.',
@@ -325,7 +328,7 @@ NOTICE_TOPICS = {
                  'project_intake_paused','project_intake_resumed'),
     'messages': ('new_message','linked_conversation_paused','linked_conversation_changed'),
     'support': ('support_resolved','support_question','report_resolved'),
-    'account': ('declaration_siret','declaration_insurance','declaration_both','declaration_clear','session_removed','recovery_created','recovery_revoked','password_recovered','password_changed','team_requested','team_removed','team_granted','team_paused','team_resumed','team_left','team_cancelled','review_published','review_rejected','profile_test_authorized','profile_review_required','profile_test_suspended',
+    'account': ('proof_accepted','proof_rejected','declaration_siret','declaration_insurance','declaration_both','declaration_clear','session_removed','recovery_created','recovery_revoked','password_recovered','password_changed','team_requested','team_removed','team_granted','team_paused','team_resumed','team_left','team_cancelled','review_published','review_rejected','profile_test_authorized','profile_review_required','profile_test_suspended',
                 'test_access_activated','test_access_revoked','subscription_declined','subscription_changed','account_suspended','account_restored',
                 'linked_profile_paused','linked_profile_resumed'),
 }
@@ -1407,7 +1410,7 @@ def get_applications(project_id:int,user=Depends(require('requester'))):
         if not pr:error(404,'Projet inconnu')
         if pr['requester_id']!=user['id']:error(403,'Vous ne possédez pas ce projet')
         rows=c.execute('''SELECT applications.id,applications.status,applications.created_at,
-           applications.linked_profile_id,users.name AS professional_name,users.suspended,
+           applications.linked_profile_id,applications.professional_id,users.name AS professional_name,users.suspended,
            profiles.trade,profiles.town,profiles.approved,profiles.service_trades,profiles.service_areas,
            linked.alias AS linked_artisan_alias,linked.service_trades AS linked_trades,
            linked.service_areas AS linked_zones,linked.is_active AS linked_active FROM applications
@@ -1427,6 +1430,9 @@ def get_applications(project_id:int,user=Depends(require('requester'))):
                           'verification_status':'test_authorized' if authorized else 'test_unavailable',
                           'eligible_for_selection':authorized and row['status']=='pending' and pr['status']=='open' and not pr['hidden'] and not pr['suspended']})
             if authorized and not pr['hidden'] and not pr['suspended']:
+                if not linked and row['status'] in ('pending','accepted') and pr['status']!='closed':
+                    stamp=insurance_proof.candidate(c,row['professional_id'])
+                    if stamp:item['sample_reviewed_at']=stamp
                 reviews=candidate_reviews(c,row['id'])
                 if reviews:item['shared_reviews']=reviews
             items.append(restrict_public_fields(item,{'professional_name':'Profil professionnel','trade':'Métier non affiché',
@@ -1620,6 +1626,9 @@ def account_export(user=Depends(get_user)):
         own_notices=[dict(r) for r in c.execute('SELECT event_type,entity_id,created_at,read_at FROM notifications WHERE recipient_id=?',(user['id'],))]
         subscription_history=[dict(r) for r in c.execute('''SELECT revision,kind,created_at,plan,quantity,monthly_ht,active
             FROM subscription_events WHERE owner_id=? ORDER BY revision DESC''',(user['id'],))]
+        sample=insurance_proof.info(c,user['id'])
+        if sample:
+            sample['jpeg_base64']=base64.b64encode(c.execute('SELECT photo FROM insurance_proofs WHERE owner_id=?',(user['id'],)).fetchone()[0]).decode()
         own_activity=[dict(r) for r in c.execute('SELECT action,target_type,target_id,created_at FROM audit WHERE actor_id=? ORDER BY id DESC',(user['id'],))]
         from saved_searches import serialize as serialize_search
         own_searches=[serialize_search(r) for r in c.execute('SELECT id,label,payload,created_at FROM saved_searches WHERE owner_id=? ORDER BY id DESC',(user['id'],))]
@@ -1638,7 +1647,7 @@ def account_export(user=Depends(get_user)):
             'profile':dict(profile) if profile else None,'beta_interest':dict(interest) if interest else None,
             'own_projects':projects_owned,'own_applications':applications_owned,'own_messages':messages_owned,
             'notification_view':own_view,'own_shared_reviews':own_reviews,'trade_declaration':dict(declaration) if declaration else None,
-            'subscription_simulation':subscription_history,'own_notifications':own_notices,'own_activity':own_activity,'own_saved_searches':own_searches,'own_project_favorites':own_favorites,'own_enterprise':dict(own_enterprise) if own_enterprise else None,
+            'subscription_simulation':subscription_history,'insurance_sample':sample,'own_notifications':own_notices,'own_activity':own_activity,'own_saved_searches':own_searches,'own_project_favorites':own_favorites,'own_enterprise':dict(own_enterprise) if own_enterprise else None,
             'own_linked_artisans':own_linked_artisans,'own_drafts':own_drafts,'own_photos':own_photos,'own_reports':own_reports,'own_support':own_support,'own_showcases':own_showcases,'own_feedback':own_feedback}
 
 @app.delete('/api/beta-interest')
@@ -1696,6 +1705,9 @@ def admin_queue(user=Depends(require('admin'))):
              FROM trade_declarations d JOIN registry_checks r ON r.owner_id=d.owner_id
              JOIN profiles p ON p.user_id=d.owner_id AND p.siren=substr(d.siret,1,9)""").fetchall()
         details={r['owner_id']:trade_registry.describe(r) for r in records}
+        for proof in c.execute('SELECT owner_id,revision,state,submitted FROM insurance_proofs'):
+            d=details.get(proof['owner_id'])
+            if d:d['sample']={'revision':proof['revision'],'state':proof['state'],'eligible':insurance_proof.permitted(d)}
     return {'items':[dict(x)|{'declaration':details.get(x['id'])} for x in items]}
 
 @app.post('/api/admin/professionals/{uid}/approve')
@@ -1933,6 +1945,7 @@ def install_reviews():
             siret TEXT NOT NULL, insurance_until TEXT, submitted TEXT NOT NULL);
         """)
 
+    with connect() as c:c.executescript(insurance_proof.SCHEMA)
     trade_registry.setup(sys.modules[__name__])
 
 class TradeDeclaration(BaseModel):
@@ -1966,6 +1979,7 @@ def save_declaration(body:TradeDeclaration,user=Depends(require('professional'))
         same_siret=bool(previous and previous['siret']==body.siret)
         same_insurance=bool(previous and previous['insurance_until']==body.insurance_until)
         if same_siret:
+            c.execute('DELETE FROM insurance_proofs WHERE owner_id=?',(uid,))
             c.execute('UPDATE trade_declarations SET insurance_until=?,submitted=? WHERE owner_id=?',
                       (body.insurance_until,now(),uid))
         else:
@@ -2085,6 +2099,7 @@ with initialization:
     install_team()
     install_reviews()
     trade_registry.install(sys.modules[__name__])
+    insurance_proof.install(sys.modules[__name__])
     subscriptions.install(sys.modules[__name__])
     # Optional, one-time fictional seed under the initialization lock.
     if HOSTING.staging and os.getenv('UCP_DEMO_SEED_PASSWORD'):

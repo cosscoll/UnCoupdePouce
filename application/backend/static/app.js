@@ -1248,7 +1248,7 @@ function renderCandidateCards(box,apps,projectId,suspended,canOpenExchange,proje
     function showComparison(){
      const cards=el('div',{class:'candidate-comparison'},...selection.map((a,i)=>el('article',{class:'comparison-card'},
       el('h4',{text:a.professional_name}),a.linked_artisan_alias?el('p',{text:'Profil lié : '+a.linked_artisan_alias}):null,
-      candidateFitSummary(project,a),candidateFacts(a),reviewList(a),data[i]?showcaseContent(data[i],{projectId,applicationId:a.id}):null,
+      candidateFitSummary(project,a),candidateFacts(a),sampleMention(a),reviewList(a),data[i]?showcaseContent(data[i],{projectId,applicationId:a.id}):null,
       selectable(a)?button('Choisir '+nameOf(a),()=>confirmDecision(a,'accept',showComparison),'primary'):null)));
      const criteria=field('Comparer par critère','comparison_criterion','select',{required:false});
      const picker=criteria.querySelector('select');
@@ -1308,7 +1308,7 @@ function renderCandidateCards(box,apps,projectId,suspended,canOpenExchange,proje
        badge(a.status))),
      el('p',{class:'candidate-card-skill',text:specialties}),
      el('p',{class:'candidate-card-zones',text:'Intervention : '+zones}),
-     candidateFitSummary(project,a),reviewList(a),
+     candidateFitSummary(project,a),sampleMention(a),reviewList(a),
      el('p',{class:'candidate-verification',text:a.verification_status==='test_authorized'?'Profil autorisé pour les tests · identité et assurances non vérifiées':'Profil non certifié · vérification réelle indisponible'}),
      el('details',{class:'candidate-more'},el('summary',{text:'Voir tous les détails déclarés'}),candidateFacts(a)));
     if(apps.length>1){const check=el('input',{type:'checkbox','aria-label':'Comparer le profil de '+a.professional_name});
@@ -2156,7 +2156,7 @@ function notificationDestination(eventType,role){
  const professionalApplications=['application_accepted','application_rejected','project_closed','project_cancelled','project_suspended','project_resumed','project_updated','project_intake_paused','project_intake_resumed'];
  const chat=['new_message','linked_conversation_paused','linked_conversation_changed'];
  const assistance=['support_resolved','support_question','report_resolved'];
- const professionalProfile=['declaration_siret','declaration_insurance','declaration_both','declaration_clear','profile_test_authorized','profile_review_required','profile_test_suspended'];
+ const professionalProfile=['proof_accepted','proof_rejected','declaration_siret','declaration_insurance','declaration_both','declaration_clear','profile_test_authorized','profile_review_required','profile_test_suspended'];
  const enterprise=['team_requested','team_removed','team_granted','team_paused','team_resumed','team_left','team_cancelled','linked_profile_paused','linked_profile_resumed'];
  if(role==='requester'&&requesterProjects.includes(eventType))return {view:'projects',label:'Voir mes projets'};
  if(role==='professional'&&professionalApplications.includes(eventType))return {view:'applications',label:'Voir mes candidatures'};
@@ -2204,11 +2204,12 @@ function notificationShortcut(note){
  const applicationId=destination.view==='applications'?positiveId(note.target_application_id):null;
  const reply=destination.view==='support'&&positiveId(note.id);
  const review=projectId&&['review_published','review_rejected'].includes(note.event_type);
- const label=note.event_type?.startsWith('declaration_')?'Voir ma déclaration':review?'Voir mon avis':reply?'Lire la réponse':projectId?'Voir la candidature du projet':applicationId?'Voir cette candidature':conversationId?'Ouvrir la conversation':destination.label;
+ const label=note.event_type?.startsWith('proof_')?'Voir mon justificatif':note.event_type?.startsWith('declaration_')?'Voir ma déclaration':review?'Voir mon avis':reply?'Lire la réponse':projectId?'Voir la candidature du projet':applicationId?'Voir cette candidature':conversationId?'Ouvrir la conversation':destination.label;
  return button(label,()=>{
   if(renderEpoch!==epoch||appState.user!==actor)return;
   if(reply)openNotificationReply(note);
   else if(note.event_type?.startsWith('team_')&&actor.role==='professional')go('enterprise',{focusTeam:true});
+  else if(note.event_type?.startsWith('proof_')&&actor.role==='professional')proofDialog();
   else if(note.event_type?.startsWith('declaration_')&&actor.role==='professional')go('profile',{focusDeclaration:true});
   else if(projectId)projectDetail({id:projectId},review?{focusFeedback:true}:{candidateId:note.entity_id});
   else go(destination.view,{conversationId,applicationId,fromNotice:true});
@@ -2340,13 +2341,14 @@ function betaAdminOverview(m,queue){
 function betaAdminQueue(queue){
  const box=panel('Autorisation des profils professionnels','Les autorisations de test sont indépendantes du résultat du registre. Aucun paiement réel.');
  box.classList.add('beta-admin-queue');
- const states=[['all','Tous'],['review','À examiner'],['activation','Accès à activer'],['active','Accès actifs'],['registry','Registre à examiner'],['insurance','Échéances proches ou dépassées'],['correct','Corrections demandées']];
+ const states=[['all','Tous'],['review','À examiner'],['activation','Accès à activer'],['active','Accès actifs'],['registry','Registre à examiner'],['insurance','Échéances proches ou dépassées'],['correct','Corrections demandées'],['proof','Justificatifs à examiner']];
  const controls=el('div',{class:'beta-admin-filters',role:'group','aria-label':'Filtrer les autorisations de test'});
  const list=el('div',{class:'beta-admin-profile-list'}),summary=el('p',{class:'mini','aria-live':'polite'});
  let selected='all';
  function draw(){
   const items=queue.filter(p=>{
    const d=p.declaration;
+   if(selected==='proof')return d?.sample?.state==='pending'&&d.sample.eligible;
    if(selected==='correct')return !!d?.correction;
    if(selected==='insurance')return ['soon','expired'].includes(d?.insurance_state);
    if(selected==='registry')return !!d&&(d.stale||d.last_failure||d.result!=='active');
@@ -2362,6 +2364,11 @@ function betaAdminQueue(queue){
    const status=el('span',{class:'chip '+(state==='active'?'green':state==='activation'?'violet':'amber'),
     text:state==='active'?'Accès aux conversations actif':state==='activation'?'Profil autorisé · accès à activer':'Profil à examiner'});
    const controls=[status,betaProfileReviewAction(p)];
+   const sample=p.declaration?.sample;
+   if(sample){
+    controls.push(el('span',{class:'chip',text:sample.eligible?proofStates[sample.state]:'Justificatif · échéance ou correction à traiter'}));
+    if(sample.eligible&&sample.state==='pending')controls.push(button('Examiner la pièce',()=>examineProof(p)));
+   }
    if(p.approved)controls.push(button('Suspendre le profil',()=>ask(
     'Suspendre ce profil professionnel ?',
     'Cette suspension désactive l’autorisation professionnelle de test et les conversations de « '+p.name+' ». Les données existantes ne sont pas supprimées. Il faudra de nouveau autoriser le profil avant de réactiver son accès.',
@@ -2629,6 +2636,94 @@ function declarationFacts(d){
  note.append(el('p',{text:(label[d.insurance_state]||label.missing)+(d.insurance_until?' · '+d.insurance_until.split('-').reverse().join('/'):'')}));
  return note;
 }
+const proofStates={pending:'En attente d’examen',accepted:'Pièce acceptée en simulation',rejected:'Pièce à remplacer'};
+const proofReasons={unreadable:'Document illisible',identity:'Établissement différent',date:'Échéance différente',other:'Document inadapté'};
+function sampleMention(a){
+ if(!a.sample_reviewed_at)return null;
+ return el('p',{class:'proof-mention',text:'Bêta · Attestation fictive examinée le '+new Date(a.sample_reviewed_at).toLocaleDateString('fr-FR')+'. Aucune couverture réelle vérifiée.'});
+}
+async function proofDialog(){
+ const epoch=renderEpoch,token=dialogEpoch;
+ const result=await action(()=>api('/insurance'));
+ if(!result||epoch!==renderEpoch||token!==dialogEpoch)return;
+ const {proof:p,declaration:d,eligible}=result;
+ const box=el('div',{},el('p',{class:'hint',text:'Bêta privée. Utilisez uniquement une attestation inventée, sans donnée personnelle. Seuls votre compte et les administrateurs autorisés peuvent consulter cette pièce.'}));
+ if(d)box.append(el('p',{text:'SIRET '+d.siret+' · '+(d.insurance_until?'Échéance du '+d.insurance_until.split('-').reverse().join('/'):'Échéance à renseigner')}));
+ if(p){
+  const view=el('div');
+  const preview=button('Voir ma pièce',async()=>{
+   if(view.children.length){clear(view);preview.textContent='Voir ma pièce';return}
+   const data=await action(()=>api('/insurance/preview',{method:'POST',body:{revision:p.revision}}));
+   if(!data||!view.isConnected||!$('#dialog').open)return;
+   view.append(el('img',{class:'proof-picture',alt:'Ma pièce fictive',src:'data:image/jpeg;base64,'+data.image}));
+   preview.textContent='Masquer ma pièce';
+  });
+  $('#dialog').addEventListener('close',()=>clear(view),{once:true});
+  box.append(el('strong',{text:proofStates[p.state]}),el('p',{text:'Dépôt du '+new Date(p.submitted).toLocaleDateString('fr-FR')+(p.decided?' · Décision du '+new Date(p.decided).toLocaleDateString('fr-FR'):'')}));
+  if(p.reason)box.append(el('p',{class:'hint',text:proofReasons[p.reason]}),button('Contacter l’assistance',()=>{$('#dialog').close();go('support')},'link'));
+  box.append(el('p',{text:p.share&&eligible&&p.state==='accepted'?'Mention datée autorisée sur vos candidatures individuelles.':'Aucune mention visible sur vos candidatures.'}),
+   preview,view,button('Supprimer la pièce',()=>ask('Supprimer le justificatif ?','La pièce et sa mention seront retirées. Votre déclaration sera conservée.',
+    ()=>api('/insurance/remove',{method:'POST',body:{revision:p.revision}}),'Pièce retirée.',proofDialog),'link'));
+ }
+ if(!eligible)box.append(el('p',{class:'hint',text:'Avant le dépôt, enregistrez une échéance en cours de validité et traitez les éventuelles demandes de correction.'}));
+ else{
+  const file=el('input',{type:'file',accept:'image/jpeg,image/png',required:true});
+  const fictional=el('input',{type:'checkbox',required:true});
+  const share=el('input',{type:'checkbox'});
+  const notice=el('p',{role:'alert'});
+  const submit=el('button',{type:'submit',class:'primary',text:p?'Remplacer et soumettre à nouveau':'Soumettre pour examen'});
+  const form=el('form',{class:'proof-form'},el('label',{},'Image JPEG ou PNG · 3 Mo et 12 mégapixels maximum',file),
+   el('label',{class:'proof-check'},fictional,'Je confirme que cette pièce est fictive.'),
+   el('label',{class:'proof-check'},share,'Après acceptation, afficher la date d’examen de cette attestation fictive sur mes candidatures individuelles. Le document restera privé.'),
+   el('p',{class:'small',text:'Un remplacement supprime l’ancienne pièce et sa mention. Le changement de SIRET ou d’échéance les supprime également.'}),notice,submit);
+  form.addEventListener('submit',async e=>{
+   e.preventDefault();if(acting||submit.disabled)return;
+   const source=file.files[0];
+   if(!source||source.size>3000000||!['image/jpeg','image/png'].includes(source.type)){notice.textContent='Choisissez un JPEG ou un PNG de 3 Mo maximum.';return}
+   const view=dialogEpoch;
+   const body={declaration:d.revision,revision:p?.revision||'',fictional:fictional.checked,share:share.checked};
+   submit.disabled=true;notice.textContent='Envoi en cours…';
+   const saved=await action(async()=>{
+    try{
+     body.image=await new Promise((resolve,reject)=>{
+      const reader=new FileReader();
+      reader.onload=()=>resolve(reader.result.split(',')[1]);
+      reader.onerror=()=>reject(Error('Lecture du fichier impossible.'));
+      reader.readAsDataURL(source);
+     });
+     if(view!==dialogEpoch||epoch!==renderEpoch||!form.isConnected||!$('#dialog').open)return null;
+     return await api('/insurance',{method:'POST',body});
+    }catch(error){notice.textContent=error.message;throw error}
+   },'Pièce envoyée pour examen.');
+   submit.disabled=false;
+   if(saved&&view===dialogEpoch&&form.isConnected&&$('#dialog').open){$('#dialog').close();await proofDialog()}
+  });
+  box.append(form);
+ }
+ showDialog('Mon attestation fictive',box);
+}
+async function examineProof(p){
+ const revision=p.declaration.sample.revision;
+ const path='/admin/insurance/'+p.id;
+ const epoch=renderEpoch,token=dialogEpoch;
+ const data=await action(()=>api(path+'/open',{method:'POST',body:{revision}}));
+ if(!data||epoch!==renderEpoch||token!==dialogEpoch)return;
+ const image=el('img',{class:'proof-picture',alt:'Attestation fictive déposée par le professionnel'});
+ const decision=field('Décision de simulation','result','select',{options:{'':'Choisir une décision',accepted:'Pièce lisible, établissement et échéance concordants',...proofReasons}});
+ const select=decision.querySelector('select');
+ const save=button('Confirmer la décision',()=>{
+  if(!select.value){select.reportValidity();return}
+  ask('Enregistrer cette décision ?',p.name+' · '+(proofReasons[select.value]||'Acceptation en simulation')+'. Le professionnel recevra une notification.',
+   ()=>api(path+'/decide',{method:'POST',body:{revision,result:select.value}}),'Décision enregistrée.');
+ },'primary');
+ save.disabled=true;
+ image.addEventListener('load',()=>{save.disabled=false});
+ image.src='data:image/jpeg;base64,'+data.image;
+ showDialog('Examen du justificatif · '+p.name,el('div',{},el('p',{text:'SIRET '+data.siret+' · Échéance '+data.until.split('-').reverse().join('/')}),
+  el('p',{class:'hint',text:'Comparez la pièce aux deux éléments déclarés. Cette décision ne valide aucune assurance réelle.'}),image,decision,save));
+ $('#dialog').addEventListener('close',()=>image.removeAttribute('src'),{once:true});
+}
+
 function declarationPanel(n,initial){
  const title=el('summary',{text:'SIRET et échéance d’assurance'});
  const panelNode=el('details',{class:'panel registry-panel',id:'trade-declaration'},title);
@@ -2662,6 +2757,8 @@ function declarationPanel(n,initial){
   const result=el('div',{class:'registry-result',tabindex:'-1'},el('h4',{text:d?'Déclaration enregistrée · '+d.siret:'Consultation facultative'}),declarationFacts(d),check,
    el('p',{class:'small muted',text:'Un établissement actif ne prouve ni votre lien avec l’entreprise ni la validité de votre assurance. Aucun badge ni droit supplémentaire n’est attribué.'}));
   content.append(result);
+  if(d)content.append(button('Gérer mon attestation fictive',proofDialog),
+   el('p',{class:'small',text:'Changer de SIRET ou d’échéance supprimera la pièce déposée et sa mention.'}));
   function changed(){
    const dirty=!d||number.value!==d.siret||insurance.value!==(d.insurance_until||'');
    check.disabled=dirty;
@@ -2998,7 +3095,7 @@ async function renderPersonalData(target){
   }));
   const log=panel('Mes actions de démonstration','Journal limité à vos 50 événements les plus récents ; aucune activité d’un autre compte.');
   if(!data.activity.length)log.append(el('p',{class:'empty',text:'Pas encore d’événement suivi.'}));
-  const eventLabel={support_created:'Ouverture d’une demande',support_reopen:'Réouverture d’une demande',support_supplement:'Complément envoyé',support_reply:'Réponse au support',question_support:'Demande de précisions',subscription_requested:'Demande d’accès de test',subscription_withdrawn:'Demande retirée',subscription_cancelled:'Résiliation de test',subscription_activated:'Accès accordé',subscription_declined:'Demande refusée',registry_active:'Consultation du registre · établissement actif',registry_closed:'Consultation du registre · établissement fermé',registry_unavailable:'Registre indisponible',registry_not_found:'Aucun résultat public',registry_restricted:'Diffusion limitée',registry_ceased:'Entreprise cessée',registry_inconclusive:'Résultat inconclusif',session_removed:'Autres sessions déconnectées',password_changed:'Mot de passe modifié',password_recovered:'Accès récupéré par code',recovery_created:'Code de secours créé',recovery_revoked:'Code de secours révoqué',team_granted:'Lecture des missions accordée',team_removed:'Accès salarié retiré',team_invited:'Invitation créée',team_requested:'Accès demandé',review_submitted:'Avis soumis',review_withdrawn:'Avis retiré',trade_declared:'Déclaration professionnelle enregistrée'};
+  const eventLabel={proof_submitted:'Attestation fictive déposée',proof_removed:'Attestation retirée',proof_opened:'Pièce consultée',proof_accepted:'Pièce acceptée en simulation',proof_rejected:'Remplacement de pièce demandé',support_created:'Ouverture d’une demande',support_reopen:'Réouverture d’une demande',support_supplement:'Complément envoyé',support_reply:'Réponse au support',question_support:'Demande de précisions',subscription_requested:'Demande d’accès de test',subscription_withdrawn:'Demande retirée',subscription_cancelled:'Résiliation de test',subscription_activated:'Accès accordé',subscription_declined:'Demande refusée',registry_active:'Consultation du registre · établissement actif',registry_closed:'Consultation du registre · établissement fermé',registry_unavailable:'Registre indisponible',registry_not_found:'Aucun résultat public',registry_restricted:'Diffusion limitée',registry_ceased:'Entreprise cessée',registry_inconclusive:'Résultat inconclusif',session_removed:'Autres sessions déconnectées',password_changed:'Mot de passe modifié',password_recovered:'Accès récupéré par code',recovery_created:'Code de secours créé',recovery_revoked:'Code de secours révoqué',team_granted:'Lecture des missions accordée',team_removed:'Accès salarié retiré',team_invited:'Invitation créée',team_requested:'Accès demandé',review_submitted:'Avis soumis',review_withdrawn:'Avis retiré',trade_declared:'Déclaration professionnelle enregistrée'};
   for(const event of data.activity)log.append(el('p',{class:'mini',text:new Date(event.created_at).toLocaleString('fr-FR')+' · '+(eventLabel[event.action]||event.action+' · '+event.target_type+' #'+event.target_id)}));
   box.append(button('Télécharger mon export JSON local',async()=>{
     const epoch=renderEpoch;

@@ -663,3 +663,8 @@ body[data-space=professional] .home-priority .eyebrow{color:#a04608}
 .support-overview {background:#f4f7f6;color:#173b34;border-radius:1rem;padding:1rem;margin:1rem 0}
 .support-overview .row {gap:.6rem;flex-wrap:wrap;margin:.6rem 0}
 .support-overview button {white-space:normal;overflow-wrap:anywhere;min-height:44px}
+.proof-picture {display:block;width:100%;height:auto;max-width:100%;margin:1rem auto}
+.proof-form .proof-check {display:flex;align-items:flex-start;gap:.65rem;line-height:1.55}
+.proof-form .proof-check input {flex:0 0 1.15rem;width:1.15rem;height:1.15rem;min-height:0;margin:.22rem 0 0}
+.proof-form input[type=file] {max-width:100%;min-width:0}
+.proof-mention {background:#eef3f8;color:#213b56;padding:.85rem 1rem;border-radius:.75rem;font-size:.92rem;line-height:1.5}
