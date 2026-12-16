@@ -161,6 +161,12 @@ def init_db():
         ''')
         c.executescript(subscriptions.SCHEMA)
         c.executescript(chat_photos.SCHEMA)
+        c.executescript("""
+        CREATE TABLE IF NOT EXISTS candidate_tracking(
+            application_id BIGINT PRIMARY KEY REFERENCES applications(id) ON DELETE CASCADE,
+            reviewed_at TEXT, saved INTEGER NOT NULL DEFAULT 0, revision BIGINT NOT NULL);
+        CREATE INDEX IF NOT EXISTS idx_notification_progress ON notifications(recipient_id,entity_id,event_type);
+        """)
         cols=[r['name'] for r in c.execute('PRAGMA table_info(profiles)').fetchall()]
         if 'service_areas' not in cols:
             c.execute("ALTER TABLE profiles ADD COLUMN service_areas TEXT NOT NULL DEFAULT '[]'")
@@ -292,6 +298,7 @@ NOTIFICATION_TYPES = {
     'review_rejected': 'Votre avis de test a été écarté par la modération.',
 
     'new_application': 'Une candidature a été reçue sur votre projet fictif.',
+    'application_reviewed': 'Le demandeur confirme avoir examiné votre candidature. Sa décision reste en attente.',
     'application_accepted': 'Votre candidature de test a été acceptée.',
     'application_rejected': 'Une de vos candidatures de test a été refusée.',
     'application_withdrawn': 'Une candidature sur votre projet a été retirée.',
@@ -325,7 +332,7 @@ NOTIFICATION_TYPES = {
 
 NoticeTopic = Literal['projects','messages','support','account']
 NOTICE_TOPICS = {
-    'projects': ('new_application','application_accepted','application_rejected','application_withdrawn',
+    'projects': ('new_application','application_reviewed','application_accepted','application_rejected','application_withdrawn',
                  'project_closed','project_cancelled','project_suspended','project_resumed','project_updated',
                  'project_intake_paused','project_intake_resumed'),
     'messages': ('new_message','linked_conversation_paused','linked_conversation_changed'),
@@ -437,15 +444,27 @@ def list_notifications(user=Depends(get_user),before_id:Annotated[int|None,Query
             target = """CASE
                 WHEN n.event_type IN ('project_closed','project_intake_paused','project_intake_resumed') THEN
                     (SELECT a.id FROM applications a WHERE a.project_id=n.entity_id AND a.professional_id=n.recipient_id)
-                WHEN n.event_type IN ('application_accepted','application_rejected','project_updated',
+                WHEN n.event_type IN ('application_reviewed','application_accepted','application_rejected','project_updated',
                                       'project_cancelled','project_suspended','project_resumed') THEN
                     (SELECT a.id FROM applications a WHERE a.id=n.entity_id AND a.professional_id=n.recipient_id)
                 END AS target_application_id, NULL AS target_project_id"""
         records=c.execute('SELECT id,event_type,entity_id,created_at,read_at,'+target+
                           ' FROM notifications n WHERE '+where+' ORDER BY id DESC LIMIT 51',tuple(params)).fetchall()
         counts=notification_counts(c,user['id'],topic)
-    page=records[:50]
-    return {**counts,'items':[dict(r)|{'message':NOTIFICATION_TYPES[r['event_type']]} for r in page],
+        page=[dict(r) for r in records[:50]]
+        key='target_project_id' if user['role']=='requester' else 'target_application_id'
+        ids=list({r[key] for r in page if r[key]})
+        if ids:
+            placeholders=','.join('?' for _ in ids)
+            if user['role']=='requester':
+                query=f"SELECT id,title FROM projects WHERE requester_id=? AND hidden=0 AND id IN ({placeholders})"
+            else:
+                query=f"""SELECT a.id,p.title FROM applications a JOIN projects p ON p.id=a.project_id
+                    WHERE a.professional_id=? AND p.hidden=0 AND a.id IN ({placeholders})"""
+            titles={r['id']:public_profile_text(r['title'],'Chantier')[0] for r in c.execute(query,(user['id'],*ids))}
+            for r in page:
+                if r[key] in titles:r['project_title']=titles[r[key]]
+    return {**counts,'items':[r|{'message':NOTIFICATION_TYPES[r['event_type']]} for r in page],
             'next_before_id':page[-1]['id'] if len(records)>50 else None,
             'channel':'LAB_LOCAL_ONLY'}  # Historical API label; delivery is internal only, also on staging.
 
@@ -1245,6 +1264,14 @@ def discover_projects(c,user,*,only_applied=False):
         columns += """, CASE WHEN p.status='open' AND p.hidden=0 AND p.suspended=0 THEN
             (SELECT COUNT(*) FROM applications a WHERE a.project_id=p.id AND a.status='pending')
             ELSE 0 END AS pending_review_count,
+            CASE WHEN p.status='open' AND p.hidden=0 AND p.suspended=0 THEN
+                (SELECT COUNT(*) FROM applications a JOIN candidate_tracking t ON t.application_id=a.id
+                 WHERE a.project_id=p.id AND a.status='pending' AND t.saved=1)
+                ELSE 0 END AS saved_count,
+            CASE WHEN p.status='open' AND p.hidden=0 AND p.suspended=0 THEN
+                (SELECT COUNT(*) FROM applications a LEFT JOIN candidate_tracking t ON t.application_id=a.id
+                 WHERE a.project_id=p.id AND a.status='pending' AND t.reviewed_at IS NULL)
+                ELSE 0 END AS unreviewed_count,
             CASE WHEN p.status='closed' AND p.cancelled=0 THEN
                 CASE WHEN EXISTS (SELECT 1 FROM project_feedback f WHERE f.project_id=p.id AND f.requester_id=p.requester_id) THEN 'saved'
                      WHEN p.hidden=0 AND EXISTS (SELECT 1 FROM applications a WHERE a.project_id=p.id AND a.status='accepted') THEN 'available'
@@ -1282,7 +1309,7 @@ def projects(user=Depends(get_user),q:Annotated[str,Query(max_length=120)]='',
              trade:Annotated[str,Query(max_length=61)]='',town:Annotated[str,Query(max_length=90)]='',
              category:Annotated[str,Query(max_length=80)]='',
              timing:Literal['flexible','month','quarter','urgent']|None=None,
-             status:Literal['open','selected','closed','cancelled','suspended','awaiting_review','feedback_available','feedback_saved']|None=None,
+             status:Literal['open','selected','closed','cancelled','suspended','awaiting_review','unreviewed','saved_candidates','feedback_available','feedback_saved']|None=None,
              application_scope:Literal['unapplied','applied']|None=None,
              published_within:Annotated[int|None,Query(ge=1,le=365)]=None,
              sort:Literal['newest','oldest']='newest',
@@ -1349,6 +1376,40 @@ def withdraw_application(application_id:int,user=Depends(require('professional')
         c.execute('COMMIT')
     return {'ok':True,'status':'withdrawn'}
 
+class TrackingChange(BaseModel):
+    operation: Literal['review','save','unsave']
+    revision: StrictInt = Field(ge=0)
+
+
+@app.post('/api/applications/{application_id}/tracking')
+def track_candidate(application_id:int,body:TrackingChange,user=Depends(require('requester'))):
+    with authenticated_db(user,write=True) as c:
+        row=c.execute("""SELECT a.professional_id,a.status,p.status AS project_status,p.suspended,p.hidden,
+            t.reviewed_at,t.saved,COALESCE(t.revision,0) AS revision
+            FROM applications a JOIN projects p ON p.id=a.project_id
+            LEFT JOIN candidate_tracking t ON t.application_id=a.id
+            WHERE a.id=? AND p.requester_id=?""",(application_id,user['id'])).fetchone()
+        if not row:error(404,'Candidature introuvable.')
+        if row['status']!='pending' or row['project_status']!='open' or row['hidden'] or row['suspended']:
+            error(409,'Cette candidature ne peut plus être examinée pour le moment.')
+        if row['revision']!=body.revision:error(409,'Le suivi a changé. Actualisez les candidatures.')
+        reviewed=row['reviewed_at']
+        saved=bool(row['saved'])
+        if body.operation=='review':
+            if reviewed:error(409,'Examen déjà confirmé.')
+            reviewed=now()
+            queue_notice(c,row['professional_id'],'application_reviewed',application_id)
+        else:
+            if saved==(body.operation=='save'):error(409,'Choix déjà enregistré.')
+            saved=body.operation=='save'
+        c.execute("""INSERT INTO candidate_tracking(application_id,reviewed_at,saved,revision) VALUES(?,?,?,?)
+            ON CONFLICT(application_id) DO UPDATE SET reviewed_at=excluded.reviewed_at,
+            saved=excluded.saved,revision=excluded.revision""",(application_id,reviewed,int(saved),body.revision+1))
+        c.execute('INSERT INTO audit(actor_id,action,target_type,target_id,created_at) VALUES(?,?,?,?,?)',
+                  (user['id'],'candidate_'+body.operation,'application',application_id,now()))
+        return {'reviewed_at':reviewed,'saved':saved,'tracking_revision':body.revision+1}
+
+
 @app.post('/api/applications/{application_id}/reject')
 def reject_application(application_id:int,user=Depends(require('requester'))):
     with authenticated_db(user,write=True) as c:
@@ -1376,11 +1437,26 @@ def own_application_for_project(project_id:Annotated[int,PathParam(ge=1,le=92233
 def my_applications(user=Depends(require('professional'))):
     with authenticated_db(user,write=False) as c:
         rows=c.execute('''SELECT applications.id,applications.project_id,applications.linked_profile_id,applications.status,applications.created_at AS submitted_at,
-        projects.title,projects.trade,projects.town,projects.status AS project_status,projects.applications_paused AS project_paused,
+        t.reviewed_at,projects.title,projects.trade,projects.town,projects.status AS project_status,projects.applications_paused AS project_paused,
         projects.cancelled AS project_cancelled,projects.suspended AS project_suspended,
         linked.alias AS linked_artisan_alias FROM applications JOIN projects ON projects.id=applications.project_id
+        LEFT JOIN candidate_tracking t ON t.application_id=applications.id
         LEFT JOIN enterprise_artisans linked ON linked.id=applications.linked_profile_id
         WHERE applications.professional_id=? ORDER BY applications.id DESC''',(user['id'],)).fetchall()
+        # Historical notifications use a project ID for closure, an application ID otherwise.
+        events={}
+        for event in c.execute("""SELECT a.id,n.created_at,n.event_type FROM applications a
+            JOIN notifications n ON n.recipient_id=a.professional_id AND n.entity_id=a.id
+            WHERE a.professional_id=? AND n.event_type IN
+            ('application_accepted','application_rejected','project_cancelled','project_updated','project_suspended','project_resumed')
+            UNION ALL SELECT a.id,n.created_at,n.event_type FROM applications a JOIN notifications n
+            ON n.recipient_id=a.professional_id AND n.entity_id=a.project_id
+            WHERE a.professional_id=? AND n.event_type='project_closed'
+            UNION ALL SELECT a.id,u.created_at,'application_withdrawn' FROM applications a JOIN audit u
+            ON u.target_id=a.id AND u.actor_id=a.professional_id AND u.target_type='application'
+            WHERE a.professional_id=? AND u.action='withdraw_application'
+            ORDER BY 2""",(user['id'],user['id'],user['id'])):
+            events.setdefault(event['id'],[]).append({'event':event['event_type'],'at':event['created_at']})
         searchable=set()
         if any(row['project_status']=='open' and not row['project_paused'] and not row['project_suspended'] for row in rows):
             matching,_=discover_projects(c,user,only_applied=True)
@@ -1403,6 +1479,8 @@ def my_applications(user=Depends(require('professional'))):
             project_id=item.pop('project_id')
             if project_id in searchable or state=='available':item['viewable_project_id']=project_id
             item['conversation_state']=state
+            if row['id'] in events:item['history']=events[row['id']]
+            if not item.get('reviewed_at'):item.pop('reviewed_at',None)
             items.append(item)
     return {'items':items}
 
@@ -1413,6 +1491,7 @@ def get_applications(project_id:int,user=Depends(require('requester'))):
         if not pr:error(404,'Projet inconnu')
         if pr['requester_id']!=user['id']:error(403,'Vous ne possédez pas ce projet')
         rows=c.execute('''SELECT applications.id,applications.status,applications.created_at,
+           t.saved,t.revision AS tracking_revision,t.reviewed_at,
            applications.linked_profile_id,applications.professional_id,users.name AS professional_name,users.suspended,
            profiles.trade,profiles.town,profiles.approved,profiles.service_trades,profiles.service_areas,
            linked.alias AS linked_artisan_alias,linked.service_trades AS linked_trades,
@@ -1420,6 +1499,7 @@ def get_applications(project_id:int,user=Depends(require('requester'))):
            JOIN users ON applications.professional_id=users.id
            JOIN profiles ON profiles.user_id=users.id
            LEFT JOIN enterprise_artisans linked ON linked.id=applications.linked_profile_id
+           LEFT JOIN candidate_tracking t ON t.application_id=applications.id
            WHERE applications.project_id=? ORDER BY applications.id''',(project_id,)).fetchall()
         items=[]
         for row in rows:
@@ -1432,6 +1512,9 @@ def get_applications(project_id:int,user=Depends(require('requester'))):
                          {'trades':list(dict.fromkeys(scope)),'service_zones':zones,'submitted_at':row['created_at'],
                           'verification_status':'test_authorized' if authorized else 'test_unavailable',
                           'eligible_for_selection':authorized and row['status']=='pending' and pr['status']=='open' and not pr['hidden'] and not pr['suspended']})
+            if row['reviewed_at']:item['reviewed_at']=row['reviewed_at']
+            if row['status']=='pending' and pr['status']=='open' and not pr['hidden'] and not pr['suspended']:
+                item.update(saved=bool(row['saved']),tracking_revision=row['tracking_revision'] or 0)
             if authorized and not pr['hidden'] and not pr['suspended']:
                 if not linked and row['status'] in ('pending','accepted') and pr['status']!='closed':
                     stamp=insurance_proof.candidate(c,row['professional_id'])
@@ -1641,6 +1724,9 @@ def account_export(user=Depends(get_user)):
         sample=insurance_proof.info(c,user['id'])
         if sample:
             sample['jpeg_base64']=base64.b64encode(c.execute('SELECT photo FROM insurance_proofs WHERE owner_id=?',(user['id'],)).fetchone()[0]).decode()
+        own_tracking=[dict(r) for r in c.execute('''SELECT a.project_id,t.application_id,t.reviewed_at,t.saved
+            FROM candidate_tracking t JOIN applications a ON a.id=t.application_id
+            JOIN projects p ON p.id=a.project_id WHERE p.requester_id=?''',(user['id'],))]
         own_activity=[dict(r) for r in c.execute('SELECT action,target_type,target_id,created_at FROM audit WHERE actor_id=? ORDER BY id DESC',(user['id'],))]
         from saved_searches import serialize as serialize_search
         own_searches=[serialize_search(r) for r in c.execute('SELECT id,label,payload,created_at FROM saved_searches WHERE owner_id=? ORDER BY id DESC',(user['id'],))]
@@ -1659,7 +1745,7 @@ def account_export(user=Depends(get_user)):
             'profile':dict(profile) if profile else None,'beta_interest':dict(interest) if interest else None,
             'own_projects':projects_owned,'own_applications':applications_owned,'own_messages':messages_owned,
             'notification_view':own_view,'own_shared_reviews':own_reviews,'trade_declaration':dict(declaration) if declaration else None,
-            'subscription_simulation':subscription_history,'insurance_sample':sample,'own_notifications':own_notices,'own_activity':own_activity,'own_saved_searches':own_searches,'own_project_favorites':own_favorites,'own_enterprise':dict(own_enterprise) if own_enterprise else None,
+            'subscription_simulation':subscription_history,'insurance_sample':sample,'candidate_tracking':own_tracking,'own_notifications':own_notices,'own_activity':own_activity,'own_saved_searches':own_searches,'own_project_favorites':own_favorites,'own_enterprise':dict(own_enterprise) if own_enterprise else None,
             'own_linked_artisans':own_linked_artisans,'own_drafts':own_drafts,'own_photos':own_photos,'own_reports':own_reports,'own_support':own_support,'own_showcases':own_showcases,'own_feedback':own_feedback}
 
 @app.delete('/api/beta-interest')

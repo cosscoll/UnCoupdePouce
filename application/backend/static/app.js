@@ -308,6 +308,11 @@ async function renderRequesterHome(n){
    const total=waiting.reduce((sum,p)=>sum+p.pending_review_count,0);
    title=total===1?'Une candidature à examiner':total+' candidatures à examiner';
    description=waiting.length===1?'Projet « '+waiting[0].title+' ».':waiting.length+' de vos projets ont reçu des candidatures en attente de décision.';
+   if(waiting.every(p=>Number.isInteger(p.unreviewed_count))){
+    const unread=waiting.reduce((sum,p)=>sum+p.unreviewed_count,0);
+    title=total===1?'Une candidature en attente de décision':total+' candidatures en attente de décision';
+    description+=' '+(total-unread)+' examen(s) confirmé(s) sur '+total+'.';
+   }
    cta=waiting.length===1?'Examiner les candidatures':'Voir les projets concernés';
    run=waiting.length===1?()=>projectDetail(waiting[0],{reviewPending:true}):()=>{
     appState.projectFilters={owner:appState.user.id,values:{status:'awaiting_review'}};
@@ -464,7 +469,7 @@ async function renderProfessionalHome(n){
   for(const metric of quickMetrics){
    const ready=!!snapshot[metric.key],broken=quickErrors.has(metric.key);
    metric.value.textContent=ready?String(metric.count()):'—';
-   metric.help.textContent=ready?'Données de votre compte':broken?'Indisponible · consultez la rubrique':'Chargement…';
+   metric.help.textContent=ready&&metric.filter==='pending'&&snapshot.applications.items.some(a=>a.status==='pending'&&a.reviewed_at)?snapshot.applications.items.filter(a=>a.status==='pending'&&a.reviewed_at).length+' avec examen confirmé':ready?'Données de votre compte':broken?'Indisponible · consultez la rubrique':'Chargement…';
   }
  }
  function updatePriority(){
@@ -590,6 +595,9 @@ async function renderProjects(n){
    ];
    const waiting=items.filter(p=>p.pending_review_count>0);
    if(waiting.length)stages.push(['Chantiers avec candidatures à examiner',waiting.length,()=>filterOwnProjects('awaiting_review'),'Examiner']);
+   const savedProjects=items.filter(p=>p.saved_count>0);
+   if(savedProjects.length)stages.push(['Chantiers avec favoris privés',savedProjects.length,()=>filterOwnProjects('saved_candidates'),'Voir les favoris']);
+   if(waiting.some(p=>p.unreviewed_count))stages.push(['Chantiers avec examens à confirmer',waiting.filter(p=>p.unreviewed_count).length,()=>filterOwnProjects('unreviewed'),'À examiner']);
    for(const [label,value,run,actionLabel] of stages)summary.append(el('div',{class:'project-status-card'},
     el('strong',{class:'project-status-count',text:value}),el('span',{text:label}),
     run?button(actionLabel,run,'outline'):el('span',{class:'small muted',text:'Aucun brouillon'})));
@@ -619,7 +627,7 @@ async function renderProjects(n){
   const advanced=el('details',{class:'search-advanced'},
    el('summary',{text:req?'Filtrer mes projets par statut':'Filtres avancés'}),
    el('div',{class:'search-grid'},
-    req?select('Statut','status',{'':'Tous mes projets',awaiting_review:'Candidatures à examiner',feedback_available:'Retour privé à donner',feedback_saved:'Retour privé enregistré',open:'Ouverts',selected:'Professionnel sélectionné',closed:'Terminés',cancelled:'Annulés',suspended:'Suspendus'}):null,
+    req?select('Statut','status',{'':'Tous mes projets',awaiting_review:'Candidatures à examiner',unreviewed:'Examen à confirmer',saved_candidates:'Avec favoris privés',feedback_available:'Retour privé à donner',feedback_saved:'Retour privé enregistré',open:'Ouverts',selected:'Professionnel sélectionné',closed:'Terminés',cancelled:'Annulés',suspended:'Suspendus'}):null,
     !req?select('Ma candidature','application_scope',{'':'Tous les chantiers','unapplied':'Chantiers sans candidature de mon compte','applied':'Chantiers où j’ai déjà candidaté'}):null,
     !req?select('Catégorie','category',{'':'Toutes les catégories',...Object.fromEntries(groups.map(t=>[t,t]))}):null,
     !req?select('Début souhaité','timing',{'':'Tous les délais',...timingNames}):null,
@@ -673,9 +681,11 @@ async function renderProjects(n){
     clear(list);count.textContent=rows.length+' projet'+(rows.length>1?'s':'')+' selon vos critères';
     for(const p of rows){
       const info=el('div',{},el('div',{class:'line'},projectBadge(p),intakeBadge(p),p.hidden?el('span',{class:'chip red',text:'En modération'}):null),
-        el('h3',{text:p.title}),req&&p.pending_review_count>0?el('span',{class:'chip violet',text:p.pending_review_count===1?'1 candidature à examiner':p.pending_review_count+' candidatures à examiner'}):null,el('p',{text:p.town+' · '+tradeNames(p)}),el('p',{class:'small muted',text:'Début souhaité : '+(timingNames[p.timing]||'Date flexible')}),el('p',{class:'small muted',text:'Budget indicatif : '+budgetText(p)}),!req?matchExplanation(p):null);
+        el('h3',{text:p.title}),req&&p.pending_review_count>0?el('span',{class:'chip violet',text:Number.isInteger(p.unreviewed_count)?p.pending_review_count+' en attente de décision':p.pending_review_count===1?'1 candidature à examiner':p.pending_review_count+' candidatures à examiner'}):null,el('p',{text:p.town+' · '+tradeNames(p)}),el('p',{class:'small muted',text:'Début souhaité : '+(timingNames[p.timing]||'Date flexible')}),el('p',{class:'small muted',text:'Budget indicatif : '+budgetText(p)}),!req?matchExplanation(p):null);
+      if(req&&p.pending_review_count&&Number.isInteger(p.unreviewed_count))info.append(el('p',{class:'small',text:(p.pending_review_count-p.unreviewed_count)+' examen(s) confirmé(s) · '+p.saved_count+' favori(s) privé(s)'}));
       list.append(el('article',{class:'project-row',id:'listed-project-'+p.id},el('div',{class:'project-icon'},icon('projects')),info,
-        el('div',{class:'row-actions'},req&&p.feedback_state?button(p.feedback_state==='saved'?'Relire mon retour privé':'Donner mon retour privé',()=>projectDetail(p,{focusFeedback:true})):null,button(req?(p.pending_review_count>0?'Examiner les candidatures':'Voir les candidatures →'):'Voir le projet →',()=>projectDetail(p,{reviewPending:req&&p.pending_review_count>0}),'outline project-open'),!req?applicationTrackingLink(p):null,!req?favoriteButton(p,()=>epoch===renderEpoch&&appState.user?.id===owner):null)));
+        el('div',{class:'row-actions'},req&&p.feedback_state?button(p.feedback_state==='saved'?'Relire mon retour privé':'Donner mon retour privé',()=>projectDetail(p,{focusFeedback:true})):null,button(req?(p.pending_review_count>0?'Examiner les candidatures':'Voir les candidatures →'):'Voir le projet →',()=>projectDetail(p,{reviewPending:req&&p.pending_review_count>0,
+          trackingMode:req?({saved_candidates:'saved',unreviewed:'unreviewed'})[appState.projectFilters?.values?.status]:null}),'outline project-open'),!req?applicationTrackingLink(p):null,!req?favoriteButton(p,()=>epoch===renderEpoch&&appState.user?.id===owner):null)));
     }
     if(!rows.length)list.append(empty(req?'Aucun projet ne correspond.':'Aucune mission ne correspond.',
       req?'Essayez d’autres mots-clés ou affichez tous vos projets.':'Élargissez les critères pour trouver davantage de missions disponibles.',
@@ -816,7 +826,7 @@ function projectBrief(d){
  }
  return brief;
 }
-async function projectDetail(p,{candidateId,focusFeedback=false,reviewPending=false,applicationFilters}={}){if(acting)return;const epoch=++renderEpoch,actor=appState.user,sourceView=appState.view;const opened=await action(async()=>{const d=await api('/v4/projects/'+p.id);if(epoch!==renderEpoch||actor!==appState.user)return false;const n=el('div'),req=actor.role==='requester';n.append(button(sourceView==='applications'?'← Mes candidatures':sourceView==='notifications'?'← Mes notifications':sourceView==='requester-home'?'← Mon accueil':sourceView==='professional-home'?'← Vue d’ensemble':sourceView==='favorites'?'← Mes favoris':actor.role==='professional'?'← Trouver des projets':'← Mes projets',()=>go(sourceView,{returnProjectId:p.id,applicationId:d.own_application?.id,applicationFilters}),'link'),heading(d.title,d.town+' · '+tradeNames(d)),projectBadge(d),intakeBadge(d),projectBrief(d));
+async function projectDetail(p,{candidateId,focusFeedback=false,reviewPending=false,applicationFilters,trackingMode}={}){if(acting)return;const epoch=++renderEpoch,actor=appState.user,sourceView=appState.view;const opened=await action(async()=>{const d=await api('/v4/projects/'+p.id);if(epoch!==renderEpoch||actor!==appState.user)return false;const n=el('div'),req=actor.role==='requester';n.append(button(sourceView==='applications'?'← Mes candidatures':sourceView==='notifications'?'← Mes notifications':sourceView==='requester-home'?'← Mon accueil':sourceView==='professional-home'?'← Vue d’ensemble':sourceView==='favorites'?'← Mes favoris':actor.role==='professional'?'← Trouver des projets':'← Mes projets',()=>go(sourceView,{returnProjectId:p.id,applicationId:d.own_application?.id,applicationFilters}),'link'),heading(d.title,d.town+' · '+tradeNames(d)),projectBadge(d),intakeBadge(d),projectBrief(d));
 if(req){
  const apps=(await api('/projects/'+p.id+'/applications')).items;
  const box=panel('Les professionnels intéressés','Comparez les profils déclarés avant de choisir. Une candidature ne constitue pas un devis. Dans cette préproduction, le chat nécessite une sélection et des droits de test actifs.');
@@ -825,7 +835,7 @@ if(req){
   box.append(empty('Pas encore de candidature',availability));
  }
  if(d.suspended)box.append(el('p',{class:'status-note',text:'Le projet est suspendu. Reprenez-le pour traiter les candidatures ou accéder aux échanges.'}));
- renderCandidateCards(box,apps,d.id,d.suspended,d.status!=='closed'&&!d.suspended&&!d.hidden,d.title,reviewPending&&!candidateId,d);n.append(box);
+ renderCandidateCards(box,apps,d.id,d.suspended,d.status!=='closed'&&!d.suspended&&!d.hidden,d.title,reviewPending&&!candidateId,d,trackingMode);n.append(box);
  if(d.status==='closed'&&!d.cancelled)await renderProjectFeedback(n,d);
  if(d.status==='open'&&!d.suspended){
   n.append(button(d.applications_paused?'Rouvrir les candidatures':'Mettre les candidatures en pause',()=>ask(
@@ -1173,7 +1183,7 @@ function candidateFacts(a){
   if(a.public_details_restricted)terms.push(['Informations du profil','Certaines informations ont été masquées par précaution. Cela ne constitue pas une vérification professionnelle.']);
   return el('dl',{class:'candidate-facts'},...terms.flatMap(([t,v])=>[el('dt',{text:t}),el('dd',{text:v})]));
 }
-function renderCandidateCards(box,apps,projectId,suspended,canOpenExchange,projectTitle,reviewPending=false,project=null){
+function renderCandidateCards(box,apps,projectId,suspended,canOpenExchange,projectTitle,reviewPending=false,project=null,trackingMode=null){
   const nameOf=a=>a.linked_artisan_alias?a.professional_name+' · '+a.linked_artisan_alias:a.professional_name;
   const selectable=a=>a.status==='pending'&&!suspended&&a.eligible_for_selection!==false;
   function confirmDecision(a,decision,back){
@@ -1282,21 +1292,87 @@ function renderCandidateCards(box,apps,projectId,suspended,canOpenExchange,proje
   const rows=[];
   const pending=apps.filter(a=>a.status==='pending').length;
   const status=el('p',{class:'candidate-review-status',role:'status',tabindex:'-1'});
-  const switchView=button('',()=>{reviewPending=!reviewPending;applyReviewFilter()},'outline');
+  const trackable=a=>Number.isInteger(a.tracking_revision)&&a.status==='pending'&&!suspended;
+  const hasTracking=apps.some(trackable);
+  const modes=[['pending','À décider'],['unreviewed','Examen à confirmer'],['reviewed','Examinées'],['saved','Favoris privés'],['all','Toutes']];
+  let mode=hasTracking&&['saved','unreviewed'].includes(trackingMode)?trackingMode:reviewPending?'pending':'all';
+  const matches=(a,key)=>key==='all'||(a.status==='pending'&&(key==='pending'||(key==='saved'?a.saved:key==='reviewed'?!!a.reviewed_at:!a.reviewed_at)));
+  const filters=el('div',{class:'tracking-filters',role:'group','aria-label':'Suivi des candidatures'});
+  const controls=[];
+  const compareSaved=button('Comparer mes favoris',()=>{
+   const saved=apps.filter(a=>matches(a,'saved'));
+   if(saved.length<2||saved.length>3)return;
+   mode='saved';chosen.clear();
+   apps.forEach((a,i)=>{checks[i].checked=saved.includes(a);if(checks[i].checked)chosen.add(a.id)});
+   applyReviewFilter();compare.click();
+  },'secondary');
+  const switchView=button('',()=>{mode=mode==='all'?'pending':'all';applyReviewFilter()},'outline');
+  if(hasTracking){
+   for(const [key,label] of modes){
+    const control=button(label,()=>{mode=key;applyReviewFilter()});
+    controls.push({control,key,label});filters.append(control);
+   }
+   box.append(filters,el('p',{class:'hint',text:'Vos favoris restent privés. Seule la confirmation de l’examen avertit le professionnel. Vous pourrez ensuite prendre votre décision.'}));
+  }
   function applyReviewFilter(){
    for(const [a,item] of rows){
-    item.hidden=reviewPending&&a.status!=='pending';
+    item.hidden=!matches(a,mode);
     if(item.hidden&&chosen.delete(a.id))item.querySelector('.candidate-choice input').checked=false;
    }
-   status.textContent=reviewPending?(pending===0?'Toutes les candidatures ont été traitées.':
+   for(const {control,key,label} of controls){
+    control.textContent=label+' ('+apps.filter(a=>matches(a,key)).length+')';
+    control.setAttribute('aria-pressed',String(mode===key));
+   }
+   const savedCount=apps.filter(a=>matches(a,'saved')).length;
+   compareSaved.hidden=savedCount<2||savedCount>3;
+   const visible=apps.filter(a=>matches(a,mode)).length;
+   status.textContent=mode==='pending'?(pending===0?'Toutes les candidatures ont été traitées.':
     pending===1?'1 candidature en attente de décision.':pending+' candidatures en attente de décision.'):
-    apps.length+' candidature'+(apps.length===1?' reçue':'s reçues')+' · '+pending+' en attente de décision.';
-   switchView.textContent=reviewPending?'Voir toutes les candidatures':'Afficher uniquement les candidatures en attente';
+    mode==='all'?apps.length+' candidature'+(apps.length===1?' reçue':'s reçues')+' · '+pending+' en attente de décision.':
+    visible?visible+' candidature'+(visible===1?' affichée.':'s affichées.'):'Aucune candidature dans cette vue.';
+   switchView.textContent=mode==='pending'?'Voir toutes les candidatures':'Afficher uniquement les candidatures en attente';
    update();
   }
+  function follow(a,item){
+   const actions=el('div',{class:'tracking-actions'});
+   const info=el('p',{class:'small',role:'status'});
+   const refresh=button('Actualiser les candidatures',()=>projectDetail({id:projectId},{candidateId:a.id}),'link');
+   refresh.hidden=true;
+   const save=button('',()=>change(a.saved?'unsave':'save'));
+   const confirm=button('Confirmer l’examen',()=>ask('Confirmer l’examen de cette candidature ?',
+    nameOf(a)+' recevra une notification. La candidature restera en attente et la messagerie restera fermée.',
+    ()=>write('review'),'Examen confirmé.',resultReady));
+   function draw(){
+    save.textContent=a.saved?'Retirer des favoris privés':'Ajouter aux favoris privés';
+    save.setAttribute('aria-pressed',String(!!a.saved));
+    confirm.hidden=!!a.reviewed_at;
+    info.textContent=a.reviewed_at?'Examen confirmé le '+new Date(a.reviewed_at).toLocaleString('fr-FR'):'';
+   }
+   let latest;
+   async function write(operation){
+    try{
+     latest=await api('/applications/'+a.id+'/tracking',{method:'POST',body:{operation,revision:a.tracking_revision}});
+     return latest;
+    }catch(error){
+     if(!error.stale&&item.isConnected){info.textContent=error.message;refresh.hidden=false}
+     throw error;
+    }
+   }
+   function resultReady(){
+    if(!item.isConnected||!latest)return;
+    Object.assign(a,latest);draw();applyReviewFilter();
+    if(item.hidden)status.focus();
+    else save.focus();
+   }
+   async function change(operation){
+    const result=await action(()=>write(operation),operation==='save'?'Favori privé enregistré.':'Favori retiré.');
+    if(result)resultReady();
+   }
+   draw();actions.append(save,confirm,info,refresh);return actions;
+  }
   if(apps.length||reviewPending)box.append(status);
-  if(apps.length&&(pending<apps.length||reviewPending))box.append(switchView);
-  if(apps.length>1)box.append(el('div',{class:'comparison-toolbar'},summary,compare));
+  if(!hasTracking&&apps.length&&(pending<apps.length||reviewPending))box.append(switchView);
+  if(apps.length>1)box.append(el('div',{class:'comparison-toolbar'},summary,compare,hasTracking?compareSaved:null));
   for(const a of apps){
     const specialties=(a.trades||[a.trade]).map(t=>trades[t]||t).filter(Boolean).join(' · ')||'Métiers à préciser';
     const zones=(a.service_zones||[a.town]).filter(Boolean).slice(0,4).join(' · ')||'Zones non renseignées';
@@ -1311,6 +1387,7 @@ function renderCandidateCards(box,apps,projectId,suspended,canOpenExchange,proje
      candidateFitSummary(project,a),sampleMention(a),reviewList(a),
      el('p',{class:'candidate-verification',text:a.verification_status==='test_authorized'?'Profil autorisé pour les tests · identité et assurances non vérifiées':'Profil non certifié · vérification réelle indisponible'}),
      el('details',{class:'candidate-more'},el('summary',{text:'Voir tous les détails déclarés'}),candidateFacts(a)));
+    if(trackable(a))item.append(follow(a,item));
     if(apps.length>1){const check=el('input',{type:'checkbox','aria-label':'Comparer le profil de '+a.professional_name});
       check.addEventListener('change',()=>{if(check.checked&&chosen.size<3)chosen.add(a.id);else{chosen.delete(a.id);check.checked=false}update()});checks.push(check);
       item.append(el('label',{class:'candidate-choice'},check,'Ajouter au comparatif'));
@@ -1507,6 +1584,19 @@ async function renderProfile(n){n.append(button('Poser une question à l’assis
   ask('Modifier votre profil professionnel ?',warning,save,'Profil enregistré. Un nouvel examen est nécessaire.');return;
  }
  const r=await action(save,'Profil enregistré. Il doit être examiné par l’administrateur.');if(r)render()});n.append(el('div',{class:'status-note',text:p?(p.approved?'Profil autorisé pour les tests. Aucune certification réelle.':'Profil en attente de revue.'):'Complétez votre profil pour participer aux tests.'}),el('section',{class:'panel'},form));if(p){declarationPanel(n,declaration);await renderShowcaseManagement(n)}}
+function applicationHistory(a){
+ const names={application_accepted:'Candidature sélectionnée',application_rejected:'Candidature non retenue',application_withdrawn:'Candidature retirée',project_closed:'Projet clôturé',project_cancelled:'Projet annulé',project_updated:'Annonce modifiée',project_suspended:'Projet suspendu',project_resumed:'Projet repris'};
+ const steps=[];
+ if(a.submitted_at)steps.push(['Candidature envoyée',a.submitted_at]);
+ if(a.reviewed_at)steps.push(['Examen confirmé par le demandeur',a.reviewed_at]);
+ for(const event of a.history||[])if(names[event.event])steps.push([names[event.event],event.at]);
+ if(steps.length<2)return null;
+ steps.sort((x,y)=>Date.parse(x[1])-Date.parse(y[1]));
+ return el('details',{class:'application-history'},el('summary',{text:'Historique de la candidature'}),
+  el('ol',{},...steps.map(([title,stamp])=>el('li',{},el('strong',{text:title}),
+   el('time',{datetime:stamp,text:new Date(stamp).toLocaleString('fr-FR',{dateStyle:'medium',timeStyle:'short'})})))));
+}
+
 async function renderApplications(n,{applicationId,memberId,fromNotice,applicationFilters}={}){
  const epoch=renderEpoch;
  n.append(heading('Vos candidatures.','Suivez vos réponses et les possibilités d’échange pour chaque projet.'));
@@ -1523,7 +1613,7 @@ async function renderApplications(n,{applicationId,memberId,fromNotice,applicati
  const memberSelect=member.querySelector('select');
  const requestedMember=applicationFilters?.member??String(memberId||'all');
  memberSelect.value=requestedMember==='individual'||memberOptions.has(requestedMember)?requestedMember:'all';
- const filter=field('Afficher les candidatures','application_status','select',{required:false,options:{all:'Toutes',pending:'En attente',accepted:'Sélectionnées · projet non clôturé',chat_ready:'Sélectionnées · messagerie accessible',chat_blocked:'Sélectionnées · messagerie indisponible',rejected:'Non retenues',withdrawn:'Retirées',closed:'Projets terminés',cancelled:'Projets annulés',suspended:'Projets suspendus'}});
+ const filter=field('Afficher les candidatures','application_status','select',{required:false,options:{all:'Toutes',pending:'En attente',reviewed:'En attente · examen confirmé',unreviewed:'En attente · sans confirmation',accepted:'Sélectionnées · projet non clôturé',chat_ready:'Sélectionnées · messagerie accessible',chat_blocked:'Sélectionnées · messagerie indisponible',rejected:'Non retenues',withdrawn:'Retirées',closed:'Projets terminés',cancelled:'Projets annulés',suspended:'Projets suspendus'}});
  const selectedFilter=['pending','accepted','closed'].includes(appState.applicationFilter)?appState.applicationFilter:'all';
  const statusSelect=filter.querySelector('select');
  statusSelect.value=[...statusSelect.options].some(o=>o.value===applicationFilters?.status)?applicationFilters.status:selectedFilter;
@@ -1557,7 +1647,7 @@ async function renderApplications(n,{applicationId,memberId,fromNotice,applicati
    control.querySelector('strong').textContent=profileItems.filter(statFilters[status]).length;
   }
   const terms=normalize(input.value.trim()).split(/\s+/).filter(Boolean);
-  const byStatus=profileItems.filter(a=>value==='all'||(value==='closed'&&a.project_status==='closed')||
+  const byStatus=profileItems.filter(a=>value==='all'||(a.status==='pending'&&a.project_status!=='closed'&&((value==='reviewed'&&a.reviewed_at)||(value==='unreviewed'&&!a.reviewed_at)))||(value==='closed'&&a.project_status==='closed')||
    (applicationChatStatus(a)===value)||(value==='cancelled'&&a.project_cancelled)||(value==='suspended'&&a.project_suspended)||(a.status===value&&(!['pending','accepted'].includes(value)||a.project_status!=='closed')));
   const visible=byStatus.filter(a=>{
    const description=normalize([a.title,a.town,trades[a.trade]||a.trade,a.linked_artisan_alias].filter(Boolean).join(' '));
@@ -1577,7 +1667,10 @@ async function renderApplications(n,{applicationId,memberId,fromNotice,applicati
    if(a.project_suspended)card.append(el('span',{class:'chip amber',text:'Projet suspendu'}));
    if(a.project_paused&&!a.project_suspended&&a.project_status==='open')card.append(el('p',{class:'status-note',text:'Le demandeur a mis les nouvelles candidatures en pause. Votre candidature est conservée ; vous pouvez encore la retirer si elle est en attente.'}));
    if(a.linked_artisan_alias)card.append(el('p',{class:'small',text:'Candidature pour le profil lié « '+a.linked_artisan_alias+' »'}));
-   if(a.submitted_at)card.append(el('p',{class:'small muted',text:'Envoyée le '+new Date(a.submitted_at).toLocaleString('fr-FR')}));
+   if(a.status==='pending')card.append(el('p',{class:'tracking-state',text:a.reviewed_at?'Le demandeur a confirmé l’examen. Sa décision reste en attente.':'Examen non confirmé. Le demandeur peut déjà avoir consulté votre candidature.'}));
+   const timeline=applicationHistory(a);
+   if(timeline){timeline.open=!!fromNotice&&a.id===applicationId;card.append(timeline)}
+   else if(a.submitted_at)card.append(el('p',{class:'small muted',text:'Envoyée le '+new Date(a.submitted_at).toLocaleString('fr-FR')}));
    if(a.status==='pending'||a.status==='accepted'||state==='closed')card.append(el('p',{class:'hint',text:a.project_cancelled?'Projet annulé par le demandeur. Les échanges sont fermés.':explanations[state]||explanations.unavailable}));
    const currentFilters=()=>({member:memberSelect.value,status:statusSelect.value,query:input.value});
    if(a.viewable_project_id)card.append(button('Relire l’annonce',()=>projectDetail({id:a.viewable_project_id},{
@@ -2240,7 +2333,7 @@ function reviewReport(report){
 // Message notices can open a thread only if it appears in the account’s conversation list.
 function notificationDestination(eventType,role){
  const requesterProjects=['new_application','application_withdrawn','review_published','review_rejected'];
- const professionalApplications=['application_accepted','application_rejected','project_closed','project_cancelled','project_suspended','project_resumed','project_updated','project_intake_paused','project_intake_resumed'];
+ const professionalApplications=['application_reviewed','application_accepted','application_rejected','project_closed','project_cancelled','project_suspended','project_resumed','project_updated','project_intake_paused','project_intake_resumed'];
  const chat=['new_message','linked_conversation_paused','linked_conversation_changed'];
  const assistance=['support_resolved','support_question','report_resolved'];
  const professionalProfile=['proof_accepted','proof_rejected','declaration_siret','declaration_insurance','declaration_both','declaration_clear','profile_test_authorized','profile_review_required','profile_test_suspended'];
@@ -2291,7 +2384,7 @@ function notificationShortcut(note){
  const applicationId=destination.view==='applications'?positiveId(note.target_application_id):null;
  const reply=destination.view==='support'&&positiveId(note.id);
  const review=projectId&&['review_published','review_rejected'].includes(note.event_type);
- const label=note.event_type?.startsWith('proof_')?'Voir mon justificatif':note.event_type?.startsWith('declaration_')?'Voir ma déclaration':review?'Voir mon avis':reply?'Lire la réponse':projectId?'Voir la candidature du projet':applicationId?'Voir cette candidature':conversationId?'Ouvrir la conversation':destination.label;
+ const label=note.event_type==='application_reviewed'&&applicationId?'Voir le suivi de la candidature':note.event_type?.startsWith('proof_')?'Voir mon justificatif':note.event_type?.startsWith('declaration_')?'Voir ma déclaration':review?'Voir mon avis':reply?'Lire la réponse':projectId?'Voir la candidature du projet':applicationId?'Voir cette candidature':conversationId?'Ouvrir la conversation':destination.label;
  return button(label,()=>{
   if(renderEpoch!==epoch||appState.user!==actor)return;
   if(reply)openNotificationReply(note);
@@ -2341,7 +2434,7 @@ async function renderNotifications(n){
  function add(note){
   if(readers.has(note.id))return;
   const flag=el('span',{class:'chip '+(!note.read_at?'violet':''),text:note.read_at?'Lue':'Non lue'});
-  const card=el('article',{class:'item'},el('p',{text:note.message}),el('time',{class:'small muted',text:new Date(note.created_at).toLocaleString('fr-FR')}),flag);
+  const card=el('article',{class:'item notification-card'},note.project_title?el('h4',{text:note.project_title}):null,el('p',{text:note.message}),el('time',{class:'small muted',text:new Date(note.created_at).toLocaleString('fr-FR')}),flag);
   const actions=el('div',{class:'row notification-actions'});
   const shortcut=notificationShortcut(note);
   if(shortcut)actions.append(shortcut);
@@ -3182,7 +3275,7 @@ async function renderPersonalData(target){
   }));
   const log=panel('Mes actions de démonstration','Journal limité à vos 50 événements les plus récents ; aucune activité d’un autre compte.');
   if(!data.activity.length)log.append(el('p',{class:'empty',text:'Pas encore d’événement suivi.'}));
-  const eventLabel={proof_submitted:'Attestation fictive déposée',proof_removed:'Attestation retirée',proof_opened:'Pièce consultée',proof_accepted:'Pièce acceptée en simulation',proof_rejected:'Remplacement de pièce demandé',support_created:'Ouverture d’une demande',support_reopen:'Réouverture d’une demande',support_supplement:'Complément envoyé',support_reply:'Réponse au support',question_support:'Demande de précisions',subscription_requested:'Demande d’accès de test',subscription_withdrawn:'Demande retirée',subscription_cancelled:'Résiliation de test',subscription_activated:'Accès accordé',subscription_declined:'Demande refusée',registry_active:'Consultation du registre · établissement actif',registry_closed:'Consultation du registre · établissement fermé',registry_unavailable:'Registre indisponible',registry_not_found:'Aucun résultat public',registry_restricted:'Diffusion limitée',registry_ceased:'Entreprise cessée',registry_inconclusive:'Résultat inconclusif',session_removed:'Autres sessions déconnectées',password_changed:'Mot de passe modifié',password_recovered:'Accès récupéré par code',recovery_created:'Code de secours créé',recovery_revoked:'Code de secours révoqué',team_granted:'Lecture des missions accordée',team_removed:'Accès salarié retiré',team_invited:'Invitation créée',team_requested:'Accès demandé',review_submitted:'Avis soumis',review_withdrawn:'Avis retiré',trade_declared:'Déclaration professionnelle enregistrée'};
+  const eventLabel={candidate_save:'Candidature ajoutée aux favoris privés',candidate_unsave:'Favori privé retiré',candidate_review:'Examen de candidature confirmé',proof_submitted:'Attestation fictive déposée',proof_removed:'Attestation retirée',proof_opened:'Pièce consultée',proof_accepted:'Pièce acceptée en simulation',proof_rejected:'Remplacement de pièce demandé',support_created:'Ouverture d’une demande',support_reopen:'Réouverture d’une demande',support_supplement:'Complément envoyé',support_reply:'Réponse au support',question_support:'Demande de précisions',subscription_requested:'Demande d’accès de test',subscription_withdrawn:'Demande retirée',subscription_cancelled:'Résiliation de test',subscription_activated:'Accès accordé',subscription_declined:'Demande refusée',registry_active:'Consultation du registre · établissement actif',registry_closed:'Consultation du registre · établissement fermé',registry_unavailable:'Registre indisponible',registry_not_found:'Aucun résultat public',registry_restricted:'Diffusion limitée',registry_ceased:'Entreprise cessée',registry_inconclusive:'Résultat inconclusif',session_removed:'Autres sessions déconnectées',password_changed:'Mot de passe modifié',password_recovered:'Accès récupéré par code',recovery_created:'Code de secours créé',recovery_revoked:'Code de secours révoqué',team_granted:'Lecture des missions accordée',team_removed:'Accès salarié retiré',team_invited:'Invitation créée',team_requested:'Accès demandé',review_submitted:'Avis soumis',review_withdrawn:'Avis retiré',trade_declared:'Déclaration professionnelle enregistrée'};
   for(const event of data.activity)log.append(el('p',{class:'mini',text:new Date(event.created_at).toLocaleString('fr-FR')+' · '+(eventLabel[event.action]||event.action+' · '+event.target_type+' #'+event.target_id)}));
   box.append(button('Télécharger mon export JSON local',async()=>{
     const epoch=renderEpoch;

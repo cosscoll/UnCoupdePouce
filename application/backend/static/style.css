@@ -674,3 +674,28 @@ body[data-space=professional] .home-priority .eyebrow{color:#a04608}
 .chat-photo img {display:block;width:auto;max-width:100%;max-height:60vh;object-fit:contain;border-radius:.6rem;margin:.6rem 0}
 .chat-photo button {white-space:normal;min-height:44px;margin:.3rem 0}
 .chat-photo .outline {background:#fff;color:#16483d;border-color:#78998e}
+
+.tracking-filters,.tracking-actions {display:flex;flex-wrap:wrap;gap:.55rem;align-items:center;margin:.9rem 0}
+.tracking-filters button,.tracking-actions button {min-height:44px;white-space:normal;margin:0}
+.tracking-filters button[aria-pressed=true],.tracking-actions button[aria-pressed=true] {background:#143d38;border-color:#143d38;color:#fff}
+.tracking-actions p {flex-basis:100%;margin:0}
+.tracking-actions p:empty,.tracking-actions [hidden],.candidate-card[hidden] {display:none}
+.application-history {margin:.8rem 0;padding:.85rem 1rem;border-radius:.85rem;background:#f2f6f5;color:#143d38}
+.application-history summary {cursor:pointer;font-weight:650}
+.application-history ol {list-style:none;padding:0 0 0 .4rem;margin:1rem 0 0}
+.application-history li {position:relative;padding:0 0 .95rem 1rem;border-left:2px solid #aecdc4}
+.application-history li:last-child {padding-bottom:0;border-color:transparent}
+.application-history li:before {content:"";position:absolute;left:-6px;top:.34rem;background:#176451;border-radius:50%;width:10px;height:10px}
+.application-history time {display:block;font-size:.85rem;color:#40615a}
+.tracking-state {font-size:.94rem;line-height:1.55}
+@media(max-width:600px){
+ .tracking-filters {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+ .tracking-filters button {height:100%;padding:.55rem .35rem;font-size:.84rem;overflow-wrap:anywhere}
+ .tracking-actions button {width:100%}
+ .application-history summary {min-height:44px;align-content:center}
+}
+.notification-card h4 {overflow-wrap:anywhere;margin:0 0 .4rem}
+@media(max-width:600px){
+ .notification-card .notification-actions {display:grid;grid-template-columns:1fr;gap:.45rem}
+ .notification-card .notification-actions button {white-space:normal;min-height:44px;width:100%}
+}

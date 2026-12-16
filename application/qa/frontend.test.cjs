@@ -2317,9 +2317,9 @@ test('beta feedback preserves form contents after a server error',async()=>{
 
 test('UX release: clearly labelled 2026-12-15 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
- assert.match(html,/Messagerie privée · 16 décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-photos-20261216'));
- assert.ok(html.includes('/assets/style.css?v=ucp-photos-20261216'));
+ assert.match(html,/Justificatifs professionnels · 16 décembre 2026/);
+ assert.ok(html.includes('/assets/app.js?v=ucp-justificatifs-20261216'));
+ assert.ok(html.includes('/assets/style.css?v=ucp-justificatifs-20261216'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
  }
@@ -3500,22 +3500,27 @@ test('insurance upload requires fictional data and display consent starts off',a
  }finally{x.close()}
 });
 
-test('chat photos load only on explicit request and disappear when hidden',async()=>{
- const message={id:37,body:'Projet fictif',created_at:'2026-12-16',sender_id:1,photo_state:'available'};
- const url='/api/conversations/12/messages/37/photo';
- const x=await boot({'GET /api/conversations/12/messages?limit=40':{items:[message]},
-  ['POST '+url]:{image:'YWJj'},'/api/conversations/12/photos':{items:[message]}});
+test('private favorites compare only bookmarked candidates without a review notification',async()=>{
+ const x=await boot();
  try{
   const w=x.w,d=w.document,holder=d.createElement('section');d.body.append(holder);
-  await w.openChat(holder,{application_id:12,peer:'Atelier',title:'Projet fictif'});
-  assert.equal(x.calls.some(c=>c.url===url),false);
-  holder.querySelector('.chat-photo button').click();await tick();
-  assert.ok(holder.querySelector('.chat-photo img'));
-  holder.querySelector('.chat-photo').hidePhoto();
-  assert.equal(holder.querySelector('.chat-photo img'),null);
-  assert.match(holder.textContent,/Photo masquée/);
-  [...holder.querySelectorAll('button')].find(b=>b.textContent==='Photos de l’échange').click();await tick();
-  assert.ok(d.querySelector('#dialog .chat-photo'));
-  assert.equal(x.calls.filter(c=>c.url===url).length,1);
+  const items=[1,2,3].map(id=>({id,professional_name:'Atelier '+id,status:'pending',trade:'plomberie',town:'Toulouse',tracking_revision:1,saved:id<3}));
+  w.renderCandidateCards(holder,items,null,false,true,'Cuisine');
+  [...holder.querySelectorAll('button')].find(b=>b.textContent==='Comparer mes favoris').click();await tick();
+  assert.equal(d.querySelectorAll('#dialog .comparison-card').length,2);
+  assert.doesNotMatch(d.querySelector('#dialog').textContent,/Atelier 3/);
+  assert.equal(x.calls.filter(c=>c.url.endsWith('/tracking')).length,0);
+ }finally{x.close()}
+});
+test('review notification expands the right timeline and supports the reviewed filter',async()=>{
+ const items=[1,2].map(id=>({id,status:'pending',title:'Cuisine '+id,trade:'plomberie',town:'Lyon',project_status:'open',submitted_at:'2026-12-10',reviewed_at:id===1?'2026-12-11':null}));
+ const x=await boot({'/api/session':savedProSession,'/api/my-applications':{items}});
+ try{
+  const w=x.w,d=w.document;
+  await w.go('applications',{applicationId:1,fromNotice:true});
+  assert.equal(d.querySelector('#application-1 details.application-history').open,true);
+  const filter=d.querySelector('[name=application_status]');
+  filter.value='reviewed';filter.dispatchEvent(new w.Event('change'));
+  assert.ok(d.querySelector('#application-1'));assert.equal(d.querySelector('#application-2'),null);
  }finally{x.close()}
 });

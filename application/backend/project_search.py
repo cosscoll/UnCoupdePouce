@@ -26,7 +26,11 @@ def filter_projects(items,taxonomy,*,q='',trade='',town='',category='',timing=No
         if town and normalize(p['town'])!=normalize(town.strip()):return False
         if category and not any(normalize(catalog.get(t,{}).get('group_name',''))==normalize(category) for t in scope):return False
         if timing and p['timing']!=timing:return False
-        if status=='awaiting_review':
+        if status=='unreviewed':
+            if not p.get('unreviewed_count'):return False
+        elif status=='saved_candidates':
+            if not p.get('saved_count'):return False
+        elif status=='awaiting_review':
             if not p.get('pending_review_count'):return False
         elif status in ('feedback_available','feedback_saved'):
             if p.get('feedback_state')!=status.removeprefix('feedback_'):return False
