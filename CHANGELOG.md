@@ -1,5 +1,14 @@
 # UCP · Journal des modifications
 
+## 17 décembre 2026 — R27 · Recherche professionnelle et volumétrie
+
+[Version 8ea7f1e](https://github.com/cosscoll/UnCoupdePouce/commit/8ea7f1ec3dbb49c31d96ddfcbf17f7f10c8d36ea) · [Préproduction](https://ucp-preproduction.vercel.app)
+
+- Pages de 20 résultats après filtrage et tri. Retour depuis une fiche sur la page consultée, actualisation explicite, droits revérifiés à chaque requête.
+- Accueil allégé à six fiches maximum avec totaux et recommandations. API historique conservée.
+- Test local FastAPI et SQLite sur 1 000 annonces fictives. Liste complète de 839 040 octets, première page de 16 982 octets, accueil de 2 701 octets. Les autorisations et totaux impliquent encore un parcours des annonces côté serveur.
+- 192 tests serveur et un test de volume réussis. Parcours simulé sur 43 annonces. Déploiement confirmé par Vercel, HTTP 401 hors connexion. Chapitre 17.6 actualisé. R27 reste ouvert pour les mesures simultanées sur PostgreSQL, candidatures et messagerie.
+
 ## 17 décembre 2026 — Fiches de recette sur appareil
 
 [Version 0caa068](https://github.com/cosscoll/UnCoupdePouce/commit/0caa06853f71fd780605d7b45de00350df66a311) · [Préproduction](https://ucp-preproduction.vercel.app)
