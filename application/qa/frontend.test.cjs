@@ -2317,9 +2317,9 @@ test('beta feedback preserves form contents after a server error',async()=>{
 
 test('UX release: clearly labelled 2026-12-15 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
- assert.match(html,/Récapitulatif et suivi des alertes · 17 décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-recap-20261217'));
- assert.ok(html.includes('/assets/style.css?v=ucp-recap-20261217'));
+ assert.match(html,/Suivi des tests · 17 décembre 2026/);
+ assert.ok(html.includes('/assets/app.js?v=ucp-tests-20261217'));
+ assert.ok(html.includes('/assets/style.css?v=ucp-tests-20261217'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
  }
@@ -3675,5 +3675,18 @@ test('digest preview respects topic choices and disappears when filters change',
   d.querySelector('[name=digest_period]').dispatchEvent(new w.Event('change',{bubbles:true}));
   assert.equal(d.querySelector('.digest-result').textContent,'');
   assert.equal(x.calls.filter(c=>c.method==='POST').length,1);
+ }finally{x.close()}
+});
+
+test('beta guide restores device results and opens a prefilled private report',async()=>{
+ const x=await boot({'/api/beta/trials':{items:[{step:1,device:'android',state:'blocked',revision:2}]}});
+ try{
+  const d=x.w.document;d.querySelector('#beta-help').click();
+  const select=d.querySelector('[name=trial_device]');
+  select.value='android';select.dispatchEvent(new x.w.Event('change'));await tick();
+  assert.equal(d.querySelector('[name=trial_0]').value,'blocked');
+  d.querySelector('.trial-step button').click();
+  assert.match(d.querySelector('.beta-feedback-form [name=subject]').value,/Android/);
+  assert.ok(!x.calls.some(c=>c.method==='POST'));
  }finally{x.close()}
 });

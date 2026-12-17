@@ -174,7 +174,99 @@ function supportSender(form){
   });
  };
 }
-function openBetaFeedback(){
+const trialDevices={computer:'Ordinateur',android:'Android',ios:'iPhone ou iPad',other:'Autre appareil'};
+const trialStates={pending:'À tester',passed:'Réussi',blocked:'Bloqué',retry:'À reprendre'};
+function trialProgress(body,steps){
+ const actor=appState.user,epoch=dialogEpoch;
+ const valid=()=>actor===appState.user&&epoch===dialogEpoch&&$('#dialog').open;
+ const area=el('section',{class:'trial-progress'});
+ const choice=field('Appareil testé','trial_device','select',{options:{'':'Choisir un appareil',...trialDevices}});
+ const device=choice.querySelector('select'),status=el('p',{role:'status',class:'hint'});
+ const reload=button('Actualiser le suivi',()=>sync());
+ const controls=steps.map((step,i)=>{
+  const label=field('Résultat de l’étape '+(i+1),'trial_'+i,'select',{options:trialStates});
+  const input=label.querySelector('select');
+  const help=button('Décrire ce blocage',()=>openBetaFeedback(step.title+' · '+trialDevices[device.value]),'link');
+  const group=el('div',{class:'trial-step',hidden:true},label,help);
+  step.node.append(group);
+  input.addEventListener('change',()=>sync({device:device.value,step:i+1,state:input.value,revision:current(i)?.revision||0}));
+  return {input,group,help};
+ });
+ let rows=[],busy=false;
+ function current(i){return rows.find(r=>r.device===device.value&&r.step===i+1)}
+ function draw(){
+  let passed=0,blocked=0;
+  controls.forEach(({input,group,help},i)=>{
+   const state=current(i)?.state||'pending';input.value=state;group.hidden=!device.value;
+   group.dataset.state=state;help.hidden=state!=='blocked';
+   passed+=Number(state==='passed');blocked+=Number(state==='blocked');
+  });
+  status.textContent=device.value?passed+' / 4 étapes réussies · '+blocked+' blocage'+(blocked===1?'':'s'):'Choisissez un appareil pour reprendre vos tests.';
+ }
+ async function sync(change){
+  if(!valid()||busy)return;
+  if(!device.value){draw();return}
+  busy=reload.disabled=device.disabled=true;
+  for(const item of controls)item.input.disabled=true;
+  status.textContent=change?'Enregistrement…':'Chargement…';
+  try{
+   const data=await api('/beta/trials',change?{method:'PUT',body:change}:{});
+   if(!valid())return;
+   rows=data.items;draw();
+   if(change)status.textContent+=' · Enregistré';
+  }catch(e){
+   if(!valid())return;
+   draw();
+   if(!change||e.status===409)for(const item of controls)item.group.hidden=true;
+   status.textContent=e.status===409?'Résultat modifié ailleurs. Actualisez le suivi.':'Suivi indisponible. Aucun résultat confirmé. Actualisez avant de réessayer.';
+  }finally{
+   busy=reload.disabled=device.disabled=false;
+   for(const item of controls)item.input.disabled=false;
+  }
+ }
+ device.addEventListener('change',()=>sync());
+ area.append(choice,status,reload,el('p',{class:'hint',text:'Vous déclarez vos résultats. L’équipe voit les totaux par parcours et appareil. Un blocage ne crée une demande d’assistance que si vous envoyez le formulaire.'}));
+ body.insertBefore(area,steps[0].node.parentNode);draw();
+}
+function trialOverview(){
+ const epoch=renderEpoch;
+ const box=el('details',{class:'panel trial-admin'});
+ const role=field('Parcours','trial_role','select',{options:{'':'Tous',requester:'Particulier',professional:'Professionnel'}}),
+ device=field('Appareil','trial_filter','select',{options:{'':'Tous',...trialDevices}});
+ const list=el('div'),summary=el('p',{role:'status',class:'hint'});
+ const refresh=button('Actualiser les résultats',load);
+ let data;
+ function draw(){
+  if(!data)return;
+  const r=role.querySelector('select').value,d=device.querySelector('select').value;
+  const groups=new Map();
+  let total=0,blocked=0;
+  for(const row of data.items){
+   if((r&&r!==row.role)||(d&&d!==row.device))continue;
+   const key=row.role+row.device+row.step;
+   if(!groups.has(key))groups.set(key,{...row,blocked:0,retry:0,passed:0});
+   groups.get(key)[row.state]=row.amount;total+=row.amount;
+   if(row.state==='blocked')blocked+=row.amount;
+  }
+  clear(list);summary.textContent=total?total+' résultats déclarés · '+blocked+' blocage(s)':'Aucun résultat déclaré pour cette sélection.';
+  for(const g of [...groups.values()].sort((a,b)=>b.blocked-a.blocked||b.retry-a.retry)){
+   list.append(el('div',{class:'trial-line'},el('strong',{text:(g.role==='requester'?'Particulier':'Professionnel')+' · '+trialDevices[g.device]+' · '+data.steps[g.role][g.step-1]}),
+    el('p',{text:g.blocked+' bloqués · '+g.retry+' à reprendre · '+g.passed+' réussis'})));
+  }
+ }
+ async function load(){
+  if(refresh.disabled)return;
+  refresh.disabled=true;summary.textContent='Chargement…';
+  try{const result=await api('/admin/beta-trials');if(epoch===renderEpoch){data=result;draw()}}
+  catch{data=null;clear(list);summary.textContent='Résultats indisponibles. Réessayez.'}
+  finally{refresh.disabled=false}
+ }
+ box.append(el('summary',{text:'Résultats des parcours de bêta'}),el('p',{class:'hint',text:'Dernier résultat par compte, appareil et étape. Les blocages apparaissent en premier. Les étapes non testées et les comptes suspendus sont exclus.'}),
+  el('div',{class:'row'},role,device,refresh),summary,list);
+ box.addEventListener('toggle',()=>{if(box.open)return load()});
+ role.addEventListener('change',draw);device.addEventListener('change',draw);return box;
+}
+function openBetaFeedback(prefill){
  const role=appState.user?.role;
  if(!['requester','professional'].includes(role))return;
  const form=el('form',{class:'beta-feedback-form'},
@@ -182,6 +274,7 @@ function openBetaFeedback(){
   field('Sur quelle étape êtes-vous bloqué ?','subject','text',{minlength:5,maxlength:105,placeholder:'Exemple : envoyer une candidature'}),
   field('Que s’est-il passé ?','body','textarea',{minlength:10,maxlength:1940,placeholder:'J’ai essayé de… Je pensais obtenir… À la place, j’ai observé… Appareil ou navigateur (facultatif).'}),
   el('button',{type:'submit',class:'primary',text:'Envoyer mon retour de test'}));
+ if(typeof prefill==='string')form.querySelector('[name=subject]').value=prefill;
  const send=supportSender(form);
  form.addEventListener('submit',async event=>{
   event.preventDefault();
@@ -211,11 +304,11 @@ function openBetaGuide(){
   ['3. Sélectionnez un professionnel','Comparez les candidatures et confirmez explicitement le choix de l’artisan testeur.','projects','Voir mes projets'],
   ['4. Envoyez un message','Retrouvez votre conversation privée après sélection et activation des droits de test.','conversations','Ouvrir mes messages']
  ];
- const list=el('ol',{class:'beta-steps'});
+ const list=el('ol',{class:'beta-steps'}),tracked=[];
  for(const [title,explanation,view,label] of steps){
   const item=el('li',{class:'beta-step'},el('strong',{text:title}),el('p',{text:explanation}));
   if(logged)item.append(button(label,()=>{$('#dialog').close();go(view)},'outline beta-step-action'));
-  list.append(item);
+  list.append(item);tracked.push({node:item,title});
  }
  const body=el('section',{class:'beta-guide',role:'region','aria-label':'Parcours de test de l’application'},
   el('p',{class:'beta-guide-note',text:'Bêta privée. Testez avec des comptes, travaux et photos entièrement fictifs. Ne communiquez aucune donnée personnelle ni identifiant à d’autres testeurs.'}),
@@ -226,6 +319,7 @@ function openBetaGuide(){
   button('Voir mes demandes d’assistance',()=>{$('#dialog').close();go('support')},'outline')));
  else body.append(el('p',{class:'status-note',text:'Connectez-vous avec un compte de test ou créez un compte fictif pour suivre ces étapes. Les accès à la préproduction sont délivrés séparément par l’équipe UCP.'}));
  showDialog('Tester UCP — parcours guidé',body);
+ if(logged)trialProgress(body,tracked);
 }
 
 function roleNavigation(role){
@@ -3044,7 +3138,7 @@ async function renderAdmin(n){
   el('div',{class:'stat'},el('strong',{text:String(value??0)}),title))));
  if(Number.isInteger(metrics.pending_subscriptions))n.append(button('Demandes d’abonnement en attente ('+metrics.pending_subscriptions+')',()=>go('subscriptions')));
  const queue=(await api('/admin/queue')).items;
- n.append(betaAdminOverview(metrics,queue),betaAdminQueue(queue));
+ n.append(betaAdminOverview(metrics,queue),trialOverview(),betaAdminQueue(queue));
  const audit=panel('Journal d’audit','Actions sensibles enregistrées par le serveur.');
  for(const item of(await api('/admin/audit')).items.slice(0,20))
   audit.append(el('p',{class:'mini',text:item.created_at+' · '+item.action+' · #'+item.target_id}));

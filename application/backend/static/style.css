@@ -749,3 +749,14 @@ body[data-space=professional] .home-priority .eyebrow{color:#a04608}
 .delivery-history li p{margin:0}
 .delivery-history:not(:empty){margin-top:1rem}
 @media(max-width:600px){.mail-digest button{width:100%}}
+
+.trial-progress{background:var(--soft);border-radius:12px;padding:1rem;margin-block:1rem}
+.trial-step{padding-inline-start:.85rem;border-inline-start:4px solid var(--line);margin-top:.7rem}
+.trial-step[data-state=blocked]{border-color:#a32b26}
+.trial-step[data-state=passed]{border-color:#187154}
+.trial-step[data-state=retry]{border-color:#c17700}
+.trial-step[hidden],.trial-step button[hidden]{display:none}
+.trial-admin summary{cursor:pointer;font-weight:700;padding-block:.8rem}
+.trial-line{border-top:1px solid var(--line);padding:.75rem 0;overflow-wrap:anywhere}
+.trial-line p{margin:.25rem 0}
+.trial-admin button,.trial-progress button,.trial-step button,.trial-step select{min-height:44px;white-space:normal}
