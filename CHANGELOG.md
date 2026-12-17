@@ -1,5 +1,15 @@
 # UCP · Journal des modifications
 
+## 17 décembre 2026 — Fiches de recette sur appareil
+
+[Version 0caa068](https://github.com/cosscoll/UnCoupdePouce/commit/0caa06853f71fd780605d7b45de00350df66a311) · [Préproduction](https://ucp-preproduction.vercel.app)
+
+- Guide de test enrichi de six scénarios couvrant R23, R24, R25 et R30. La mesure de la largeur est volontaire.
+- Fiches privées, résultat précédent, reprise des essais, suppression avec contrôle de version et export JSON. La table beta_checks est ajoutée au démarrage.
+- Les administrateurs voient des totaux filtrables et les navigateurs concernés par les blocages. Le modèle et la version du navigateur restent privés.
+- 189 tests serveur distincts réussis (187 généraux et 9 ciblés dont 7 communs). Parcours simulé relié à FastAPI. Déploiement confirmé par Vercel. HTTP 401 hors connexion.
+- Cahier des charges actualisé au chapitre 17.5. Les validations sur appareils réels restent ouvertes. Les déclarations des testeurs ne constituent pas une certification.
+
 ## 17 décembre 2026 — Suivi de la bêta privée
 
 [Version c695cf4](https://github.com/cosscoll/UnCoupdePouce/commit/c695cf4318fb744379742c1767cfcc12c7e28547) · [Préproduction](https://ucp-preproduction.vercel.app)
