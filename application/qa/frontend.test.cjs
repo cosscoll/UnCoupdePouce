@@ -2317,9 +2317,9 @@ test('beta feedback preserves form contents after a server error',async()=>{
 
 test('UX release: clearly labelled 2026-12-15 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
- assert.match(html,/Essais sur appareil · 17 décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-recette-20261217'));
- assert.ok(html.includes('/assets/style.css?v=ucp-recette-20261217'));
+ assert.match(html,/Recherche de chantiers · 17 décembre 2026/);
+ assert.ok(html.includes('/assets/app.js?v=ucp-pages-20261217'));
+ assert.ok(html.includes('/assets/style.css?v=ucp-pages-20261217'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
  }
@@ -3711,5 +3711,18 @@ test('device checks require explicit reporting and preserve the revision when re
   const changes=x.calls.filter(c=>c.method==='PUT');
   assert.equal(changes[1].body.revision,'saved');
   assert.equal(changes[1].body.width,390);
+ }finally{x.close()}
+});
+
+test('pro search asks for a bounded page and carries its publication cutoff',async()=>{
+ const x=await boot({'/api/session':savedProSession,
+  '/api/projects':{items:[],search_scope:'ready',pagination:{total:22,page:1,pages:2,first:1,last:20,snapshot_id:31}},
+  '/api/projects?sort=newest&page=2&snapshot_id=31':{items:[],search_scope:'ready',pagination:{total:22,page:2,pages:2,first:21,last:22,snapshot_id:31}}});
+ try{
+  const d=x.w.document;
+  assert.equal(x.calls.find(c=>c.url==='/api/projects').headers['X-UCP-Projects'],'page');
+  [...d.querySelectorAll('.project-pages button')].find(b=>b.textContent==='Suivante').click();await tick();
+  assert.match(d.querySelector('.project-pages').textContent,/Page 2 sur 2/);
+  assert.match(d.querySelector('#view').textContent,/21 à 22 sur 22/);
  }finally{x.close()}
 });

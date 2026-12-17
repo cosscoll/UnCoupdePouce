@@ -22,6 +22,7 @@ function staleResponse(){return Object.assign(Error('Réponse ignorée : le comp
 async function api(path,o={}){
  const actor=appState.user,session=appState.csrf,method=o.method||'GET';
  const headers={Accept:'application/json'};
+ if(o.projectMode)headers['X-UCP-Projects']=o.projectMode;
  if(method!=='GET')headers['x-ucp-csrf']=session||'';
  if(o.body!=null)headers['Content-Type']='application/json';
  if(o.idempotencyKey)headers['Idempotency-Key']=o.idempotencyKey;
@@ -76,7 +77,7 @@ async function go(v,options={}){
  const token=renderEpoch+1;
  const conversationId=v==='conversations'?options.conversationId:null;
  const applicationId=v==='applications'?options.applicationId:null;
- await render({showUnread:options.showUnread===true,conversationId,applicationId,supportTicketId:options.supportTicketId,returnApplicationId:options.returnApplicationId,memberId:options.memberId,applicationFilters:options.applicationFilters,fromNotice:options.fromNotice===true});
+ await render({returnProjectId:options.returnProjectId,showUnread:options.showUnread===true,conversationId,applicationId,supportTicketId:options.supportTicketId,returnApplicationId:options.returnApplicationId,memberId:options.memberId,applicationFilters:options.applicationFilters,fromNotice:options.fromNotice===true});
  if(token===renderEpoch){
   const chatHeading=conversationId&&$('#view .chat h3');
   const application=applicationId&&document.getElementById('application-'+applicationId);
@@ -674,7 +675,7 @@ async function renderProfessionalHome(n){
  const snapshot={},quickErrors=new Set();
  const quick=el('section',{class:'pro-quick-overview',role:'region','aria-label':'Raccourcis de suivi professionnel'});
  const quickMetrics=[
-  {key:'projects',title:'Chantiers sans candidature',view:'projects',label:'Voir les chantiers',count:()=>snapshot.projects.items.filter(p=>p.status==='open'&&!p.own_application).length},
+  {key:'projects',title:'Chantiers sans candidature',view:'projects',label:'Voir les chantiers',count:()=>snapshot.projects.unapplied_count??snapshot.projects.items.filter(p=>p.status==='open'&&!p.own_application).length},
   {key:'applications',title:'Candidatures en attente',view:'applications',filter:'pending',label:'Suivre',count:()=>snapshot.applications.items.filter(a=>a.status==='pending'&&a.project_status!=='closed').length},
   {key:'applications',title:'Candidatures sélectionnées',view:'applications',filter:'accepted',label:'Suivre',count:()=>snapshot.applications.items.filter(a=>a.status==='accepted'&&a.project_status!=='closed').length},
   {key:'conversations',title:'Conversations accessibles',view:'conversations',label:'Voir les messages',count:()=>snapshot.conversations.items.filter(conversationAccessible).length}
@@ -740,7 +741,7 @@ async function renderProfessionalHome(n){
    description='Le nombre de chantiers disponibles n’a pas pu être vérifié.';
    cta='Recharger mon accueil';run=()=>go('professional-home');
   }else{
-   const count=missions.filter(p=>p.status==='open'&&!p.own_application).length;
+   const count=snapshot.projects.unapplied_count??missions.filter(p=>p.status==='open'&&!p.own_application).length;
    title=count?'Des chantiers correspondent à votre activité':'Recherchez votre prochain chantier';
    description=count?'Consultez les missions disponibles pour vos métiers et communes.':'Définissez vos critères pour découvrir les projets éligibles.';
    cta='Explorer les chantiers';run=()=>go('projects',{unapplied:true});
@@ -754,7 +755,7 @@ async function renderProfessionalHome(n){
   return {content,draw};
  }
  const missions=section('Missions ouvertes accessibles','projects',(data,node)=>{
-  const items=data.items.filter(p=>p.status==='open');node.append(el('strong',{class:'overview-count',text:items.length}));
+  const items=data.items.filter(p=>p.status==='open');node.append(el('strong',{class:'overview-count',text:data.total??items.length}));
   if(data.search_scope&&data.search_scope!=='ready')node.append(el('p',{class:'hint',text:'Complétez votre profil ou attendez son examen pour consulter les missions autorisées.'}));
   for(const project of items.slice(0,3))node.append(el('div',{class:'item'},el('h4',{text:project.title}),el('p',{class:'small muted',text:project.town+' · '+tradeNames(project)}),button('Consulter ce projet',()=>projectDetail(project)),applicationTrackingLink(project)));
   if(!items.length)node.append(el('p',{class:'hint',text:'Aucune mission ouverte accessible actuellement. Vos métiers, communes et profils actifs déterminent les résultats.'}));
@@ -793,7 +794,7 @@ async function renderProfessionalHome(n){
  });
  async function load(target,path){
   try{
-   const data=await api(path);if(epoch!==renderEpoch)return false;
+   const data=await api(path,path==='/projects'?{projectMode:'home'}:{});if(epoch!==renderEpoch)return false;
    const key=path.split('?')[0].replace('/my-','/').slice(1);snapshot[key]=data;quickErrors.delete(key);
    if(key==='projects')drawRecommendations(recommendations,data);
    if(key==='notifications')drawSearchAlerts(alertBox,data.search_alerts,()=>epoch===renderEpoch,()=>load(target,path));
@@ -807,10 +808,19 @@ async function renderProfessionalHome(n){
  await Promise.all([[missions,'/projects'],[applications,'/my-applications'],[messages,'/conversations'],[profile,'/my-profile'],[notices,'/notifications?unread_only=true']].map(([target,path])=>load(target,path)));
  updatePriority();
 }
-async function renderProjects(n){
+async function renderProjects(n,{returnProjectId}={}){
   const req=appState.user.role==='requester',epoch=renderEpoch,owner=appState.user.id;
   n.append(heading(req?'Mes projets de travaux':'Trouver un chantier',req?'Retrouvez vos annonces, brouillons et candidatures.':'Explorez les projets qui correspondent à vos métiers et à vos communes.',req?'Créer une annonce':null,()=>startWizard()));
-  const initial=await api('/projects'),items=initial.items;
+  const requestOptions=req?{}:{projectMode:'page'};
+  const previous=appState.projectFilters?.owner===owner?appState.projectFilters:null;
+  const resume=!req&&returnProjectId?previous?.pagination:null;
+  function route(values,page,snapshot){
+   const params=new URLSearchParams();
+   for(const [k,v] of Object.entries(values))if(v||v===0)params.set(k,v);
+   if(page&&snapshot){params.set('page',page);params.set('snapshot_id',snapshot)}
+   return '/projects'+(params.size?'?'+params.toString():'');
+  }
+  const initial=await api(req?'/projects':route(previous?.values||{},resume?.page,resume?.snapshot_id),requestOptions),items=initial.items;
   if(req){
    const ds=(await api('/v4/drafts')).items;
    const summary=el('section',{class:'project-status-overview',role:'region','aria-label':'Résumé de mes projets'});
@@ -913,10 +923,27 @@ async function renderProjects(n){
   }
   const widen=button('Retirer seulement le rayon',()=>{form.querySelector('[name=radius_km]').value='';action(()=>load())});
   widen.hidden=true;
-  n.append(form,shortcuts,count,...(req?[]:[widen]),list);
+  const pager=el('nav',{class:'project-pages','aria-label':'Pages de chantiers',hidden:true});
+  n.append(form,shortcuts,count,...(req?[]:[widen]),list,pager);
   if(!req)form.append(el('p',{class:'hint',text:'Distances à vol d’oiseau entre les centres des communes confirmées, dans vos zones autorisées. Le rayon exclut les distances inconnues. Le tri par proximité les place en dernier.'}));
   function draw(rows,meta={}){
-    clear(list);count.textContent=rows.length+' projet'+(rows.length>1?'s':'')+' selon vos critères'+(appState.projectFilters?.values?.sort==='best_fit'?' · Priorité aux chantiers sans candidature, puis aux métiers couverts par un même profil, à la proximité connue et à la date.':'');
+    const windowInfo=meta.pagination,total=windowInfo?.total??rows.length;
+    clear(pager);pager.hidden=!windowInfo||windowInfo.pages<2;
+    if(!pager.hidden){
+     const {page,pages,snapshot_id}=windowInfo;
+     const change=async target=>{
+      if(!validDistance())return;
+      const result=await action(()=>load(target,snapshot_id));
+      if(result&&validDistance()){count.focus();count.scrollIntoView?.({block:'start'})}
+     };
+     const back=button('Précédente',()=>change(page-1)),next=button('Suivante',()=>change(page+1));
+     back.disabled=page<=1;next.disabled=page>=pages;
+     pager.append(back,el('strong',{text:'Page '+page+' sur '+pages}),next);
+     pager.append(button('Actualiser depuis la première page',async()=>{
+      if(validDistance()&&await action(()=>load())&&validDistance()){count.focus();count.scrollIntoView?.({block:'start'})}
+     },'link'));
+    }
+    clear(list);count.textContent=(windowInfo&&total?windowInfo.first+' à '+windowInfo.last+' sur ':'')+total+' projet'+(total>1?'s':'')+' selon vos critères'+(appState.projectFilters?.values?.sort==='best_fit'?' · Priorité aux chantiers sans candidature, puis aux métiers couverts par un même profil, à la proximité connue et à la date.':'');
     const current=appState.projectFilters?.owner===owner?appState.projectFilters.values:{};
     widen.hidden=!current.radius_km;
     if(!req&&(current.radius_km||current.sort==='nearest')&&!initial.distance_origin?.insee)count.textContent+=' · Confirmez votre commune de départ en haut de page pour calculer les distances.';
@@ -936,16 +963,27 @@ async function renderProjects(n){
       'Effacer les filtres',()=>reset.click()));
   }
   let seq=0;
-  async function load(){
+  async function load(page,snapshot){
     syncShortcuts();
-    const turn=++seq,values=formValue(form),params=new URLSearchParams();
-    for(const [k,v] of Object.entries(values))if(v)params.set(k,v);
-    try{const result=await api('/projects'+(params.size?'?'+params.toString():''));
-      if(epoch===renderEpoch&&turn===seq){appState.projectFilters={owner,values};draw(result.items,result)}return result;
-    }catch(e){if(epoch===renderEpoch)count.textContent='Recherche non appliquée : les résultats précédents sont conservés ; corrigez les critères ou réessayez.';throw e}
+    const turn=++seq,values=formValue(form);
+    const moving=!!page,changed=Object.keys(values).some(k=>String(values[k])!==String(applied[k]??''));
+    if(changed){page=null;snapshot=null}
+    try{
+      const result=await api(route(values,page,snapshot),requestOptions);
+      if(validDistance()&&turn===seq){
+       applied=values;appState.projectFilters={owner,values,pagination:result.pagination};draw(result.items,result);
+       if(changed&&moving)count.textContent+=' · Critères modifiés, retour à la première page.';
+      }
+      return result;
+    }catch(e){if(validDistance()&&turn===seq)count.textContent='Recherche non appliquée. Les résultats précédents restent disponibles.';throw e}
   }
+  let applied=formValue(form);
   form.addEventListener('submit',e=>{e.preventDefault();action(()=>load())});
-  if(Object.values(saved).some(Boolean))await load();else draw(items);
+  if(req&&Object.values(saved).some(Boolean))await load();
+  else{
+   if(!req&&validDistance())appState.projectFilters={owner,values:applied,pagination:initial.pagination};
+   draw(items,initial);
+  }
   if(!req)renderSavedSearches(n,form,load,()=>epoch===renderEpoch&&appState.user?.id===owner);
 }
 function favoriteButton(project,valid,onRemoved){

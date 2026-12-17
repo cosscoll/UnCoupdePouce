@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, Annotated
 
-from fastapi import Path as PathParam
+from fastapi import Header, Path as PathParam
 from fastapi import FastAPI, Request, Response, HTTPException, Depends, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -1319,7 +1319,11 @@ def discover_projects(c,user,*,only_applied=False,after_id=0):
     return rs,discovery
 
 @app.get('/api/projects')
-def projects(user=Depends(get_user),q:Annotated[str,Query(max_length=120)]='',
+def projects(user=Depends(get_user),
+             mode:Annotated[Literal['page','home']|None,Header(alias='X-UCP-Projects')]=None,
+             page:Annotated[int,Query(ge=1,le=1000000)]=1,
+             snapshot_id:Annotated[int|None,Query(ge=1,le=9223372036854775807)]=None,
+             q:Annotated[str,Query(max_length=120)]='',
              trade:Annotated[str,Query(max_length=61)]='',town:Annotated[str,Query(max_length=90)]='',
              category:Annotated[str,Query(max_length=80)]='',
              timing:Literal['flexible','month','quarter','urgent']|None=None,
@@ -1333,8 +1337,13 @@ def projects(user=Depends(get_user),q:Annotated[str,Query(max_length=120)]='',
     if budget_from is not None and budget_to is not None and budget_from>budget_to:error(422,'Le budget minimum ne peut pas dépasser le maximum')
     from project_search import filter_projects
     with authenticated_db(user,write=False) as c:
+        if mode and user['role']!='professional':error(422,'Vue réservée aux professionnels.')
+        if mode!='page' and (page!=1 or snapshot_id is not None):error(422,'Pagination inactive.')
+        if page>1 and snapshot_id is None:error(422,'Actualisez la recherche avant de changer de page.')
         rs,discovery=discover_projects(c,user)
         extra={}
+        if mode=='page' and snapshot_id is not None:
+            rs=[r for r in rs if r['id']<=snapshot_id]
         if user['role']!='professional' and (radius_km or sort=='nearest'):error(422,'Distance réservée aux professionnels.')
         if user['role']=='requester':
             centres={r['target']:r for r in c.execute('SELECT target,town,insee FROM commune_centres WHERE owner_id=?',(user['id'],))}
@@ -1366,6 +1375,21 @@ def projects(user=Depends(get_user),q:Annotated[str,Query(max_length=120)]='',
             import heapq
             picks=heapq.nlargest(3,(row for row in filtered if not row['own_application']),key=fit_key)
             extra['recommended_ids']=[row['id'] for row in picks]
+        if mode=='home':
+            extra['total']=len(filtered)
+            extra['unapplied_count']=sum(not row['own_application'] for row in filtered)
+            keep=set(extra.get('recommended_ids',[]))
+            filtered=filtered[:3]+[row for row in filtered[3:] if row['id'] in keep]
+        elif mode=='page':
+            total=len(filtered)
+            pages=max(1,(total+19)//20)
+            current=min(page,pages)
+            start=(current-1)*20
+            extra['pagination']=dict(page=current,pages=pages,total=total,
+                snapshot_id=snapshot_id or max((r['id'] for r in filtered),default=None),
+                first=start+1 if total else 0,last=min(total,start+20))
+            extra.pop('recommended_ids',None)
+            filtered=filtered[start:start+20]
         for row in filtered:
             if 'distance_km' in row:row['distance_km']=round(row['distance_km'],1)
     return {'items':filtered,'search_scope':discovery,**extra}
