@@ -58,4 +58,7 @@ def install(m):
                 FROM beta_trials t JOIN users u ON u.id=t.owner_id
                 WHERE t.state<>'pending' AND u.suspended=0 GROUP BY u.role,t.device,t.step,t.state
                 ORDER BY u.role,t.device,t.step,t.state""")
-            return dict(items=[dict(r) for r in rows],steps=STEPS)
+            checks=c.execute("""SELECT u.role,t.device,t.scenario,t.browser,t.state,COUNT(*) AS amount
+                FROM beta_checks t JOIN users u ON u.id=t.owner_id WHERE u.suspended=0
+                GROUP BY u.role,t.device,t.scenario,t.browser,t.state""")
+            return dict(items=[dict(r) for r in rows],steps=STEPS,checks=[dict(r) for r in checks])

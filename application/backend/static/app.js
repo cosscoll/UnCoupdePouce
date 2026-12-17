@@ -225,10 +225,94 @@ function trialProgress(body,steps){
   }
  }
  device.addEventListener('change',()=>sync());
- area.append(choice,status,reload,el('p',{class:'hint',text:'Vous déclarez vos résultats. L’équipe voit les totaux par parcours et appareil. Un blocage ne crée une demande d’assistance que si vous envoyez le formulaire.'}));
+ area.append(choice,status,reload,button('Mes essais sur appareil',openDeviceChecks),el('p',{class:'hint',text:'Vous déclarez vos résultats. L’équipe voit les totaux par parcours et appareil. Un blocage ne crée une demande d’assistance que si vous envoyez le formulaire.'}));
  body.insertBefore(area,steps[0].node.parentNode);draw();
 }
+const checkNames={layout:'R23 · Affichage',keyboard:'R23 · Clavier',install:'R24 · Installation',offline:'R24 · Hors connexion',push:'R25 · Alertes',journey:'R30 · Parcours complet'};
+const checkBrowsers={chrome:'Chrome',safari:'Safari',firefox:'Firefox',edge:'Edge',other:'Autre'};
+const checkGuide={
+ layout:'Ouvrez une liste puis une fiche. Vérifiez que le texte et les boutons restent visibles sans défilement horizontal. Largeurs prévues en pixels : 320, 375, 390, 430, 768, 1024 et 1440.',
+ keyboard:'Avec Tab et Maj + Tab, ouvrez le menu puis une fiche. Vérifiez que le focus reste visible. Fermez la fenêtre avec Échap et vérifiez le retour du focus.',
+ install:'Installez UCP sur l’écran d’accueil. Fermez le navigateur puis ouvrez UCP depuis son icône. Vérifiez que vous retrouvez votre espace ou la connexion.',
+ offline:'Après une première visite en ligne, ouvrez la page sans réseau. Vérifiez le message hors connexion. Reconnectez-vous et contrôlez qu’aucune saisie n’a été envoyée automatiquement.',
+ push:'Activez les alertes sur votre appareil personnel, fermez UCP et faites déclencher une activité fictive par votre binôme. Vérifiez la réception et l’ouverture de la boîte de notifications.',
+ journey:'Terminez les quatre étapes du Guide de test avec votre binôme. Vérifiez que la messagerie est accessible uniquement après la sélection et avec les droits de test.'
+};
+function openDeviceChecks(){
+ const actor=appState.user;
+ const card=el('section',{class:'check-sheet'}),status=el('p',{role:'status',class:'hint'}),list=el('div');
+ const select=(title,name,options)=>field(title,name,'select',{options:{'':'Choisir…',...options}});
+ const scenario=select('Scénario','scenario',checkNames),help=el('p',{class:'hint'});
+ const width=field('Largeur en pixels CSS','width','number'),measure=button('Mesurer la fenêtre',()=>{width.querySelector('input').value=String(window.innerWidth)});
+ width.querySelector('input').setAttribute('min','200');width.querySelector('input').setAttribute('max','10000');
+ const submit=el('button',{type:'submit',class:'primary',text:'Enregistrer cet essai',disabled:true});
+ const form=el('form',{},scenario,help,select('Appareil','device',trialDevices),field('Modèle de série facultatif, sans identifiant','model','text',{required:false,maxlength:48}),
+  select('Navigateur','browser',checkBrowsers),field('Version du navigateur','version','text',{placeholder:'Ex. 130.0',maxlength:32}),width,measure,
+  select('Résultat observé','state',{passed:'Réussi',blocked:'Bloqué',retry:'À reprendre'}),submit);
+ const input=k=>form.querySelector('[name='+k+']');
+ function explain(){help.textContent=checkGuide[input('scenario').value]||'Sélectionnez le test à réaliser.'}
+ scenario.addEventListener('change',explain);explain();
+ let rows=[],busy=false,ready=false;
+ const load=button('Actualiser les fiches',()=>sync());
+ const download=button('Exporter mes essais',()=>{
+  if(!rows.length||busy||!valid())return;
+  const url=URL.createObjectURL(new Blob([JSON.stringify(rows.map(({revision,...r})=>({...r,scenario:checkNames[r.scenario]})),null,2)],{type:'application/json'}));
+  const a=el('a',{href:url,download:'UCP-essais.json'});document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+ });
+ function draw(){
+  clear(list);download.disabled=!rows.length;
+  for(const row of rows){
+   const title=checkNames[row.scenario]+' · '+trialDevices[row.device]+' · '+checkBrowsers[row.browser];
+   const remove=button('Retirer',()=>{remove.hidden=true;confirm.hidden=false});
+   const confirm=button('Confirmer le retrait',()=>sync('DELETE',row.revision));confirm.hidden=true;
+   const repeat=button('Refaire cet essai',()=>{
+    for(const key of ['scenario','device','browser','version','model','width'])input(key).value=String(row[key]);
+    input('state').value='';explain();input('state').focus();
+   });
+   list.append(el('div',{class:'trial-line'},el('strong',{text:title+' '+row.version}),
+    el('p',{text:[row.model,row.width+' px',trialStates[row.state],row.previous_state?'Avant · '+trialStates[row.previous_state]:''].filter(Boolean).join(' · ')}),
+    el('p',{class:'hint',text:new Date(row.updated_at).toLocaleString('fr-FR')+' · '+row.build}),
+    el('div',{class:'row'},repeat,row.state==='blocked'?button('Signaler à l’assistance',()=>openBetaFeedback(title)) :null,remove,confirm)));
+  }
+ }
+ async function sync(method='GET',revision='',body){
+  if(busy||!valid())return;
+  busy=submit.disabled=load.disabled=true;status.textContent='Mise à jour…';
+  try{
+   const data=await api('/beta/checks'+(revision?'/'+revision:''),{method,body});
+   if(!valid())return;
+   rows=data.items;ready=true;draw();
+   status.textContent=(method==='PUT'?'Essai enregistré. ':method==='DELETE'?'Fiche retirée. ':'')+rows.length+' / 100 fiches.';
+  }catch(e){if(valid()){ready=false;status.textContent=(e.message||'Échec de la mise à jour.')+' Actualisez les fiches.'}}
+  finally{busy=load.disabled=false;submit.disabled=!ready}
+ }
+ form.addEventListener('submit',e=>{
+  e.preventDefault();if(!ready||busy)return;
+  const data=formValue(form);data.width=Number(data.width);data.model=data.model.trim().replace(/\s+/g,' ');
+  const previous=rows.find(r=>['device','scenario','browser','width','model'].every(k=>r[k]===data[k]));
+  return sync('PUT','',{...data,revision:previous?.revision||''});
+ });
+ card.append(button('Retour au guide',openBetaGuide,'link'),el('p',{class:'hint',text:'Résultats déclaratifs. Aucun appareil détecté automatiquement. Un essai du même scénario sur le même appareil, modèle, navigateur et largeur actualise la fiche. Seuls les totaux par parcours, appareil, navigateur et scénario sont visibles par l’équipe.'}),form,status,el('div',{class:'row'},load,download),list);
+ showDialog('Mes essais sur appareil',card);
+ const token=dialogEpoch,valid=()=>token===dialogEpoch&&actor===appState.user&&$('#dialog').open;
+ return sync();
+}
+function drawDeviceSummary(host,checks,role,device){
+ clear(host);
+ const rows=checks.filter(c=>(!role||c.role===role)&&(!device||c.device===device));
+ host.append(el('h3',{text:'Essais déclarés sur appareil'}));
+ if(!rows.length){host.append(el('p',{text:'Aucune fiche pour cette sélection.'}));return}
+ for(const code of Object.keys(checkNames)){
+  const matches=rows.filter(c=>c.scenario===code);
+  if(!matches.length)continue;
+  const count=state=>matches.filter(c=>c.state===state).reduce((sum,c)=>sum+c.amount,0);
+  const blocks=[...new Set(matches.filter(c=>c.state==='blocked').map(c=>trialDevices[c.device]+' · '+checkBrowsers[c.browser]))];
+  host.append(el('div',{class:'trial-line'},el('strong',{text:checkNames[code]}),el('p',{text:count('blocked')+' bloqués · '+count('retry')+' à reprendre · '+count('passed')+' réussis'}),
+   blocks.length?el('p',{class:'hint',text:'Blocages sur '+blocks.join(', ')}):null));
+ }
+}
 function trialOverview(){
+ const checkList=el('section',{class:'check-summary'});
  const epoch=renderEpoch;
  const box=el('details',{class:'panel trial-admin'});
  const role=field('Parcours','trial_role','select',{options:{'':'Tous',requester:'Particulier',professional:'Professionnel'}}),
@@ -239,6 +323,7 @@ function trialOverview(){
  function draw(){
   if(!data)return;
   const r=role.querySelector('select').value,d=device.querySelector('select').value;
+  drawDeviceSummary(checkList,data.checks||[],r,d);
   const groups=new Map();
   let total=0,blocked=0;
   for(const row of data.items){
@@ -258,11 +343,11 @@ function trialOverview(){
   if(refresh.disabled)return;
   refresh.disabled=true;summary.textContent='Chargement…';
   try{const result=await api('/admin/beta-trials');if(epoch===renderEpoch){data=result;draw()}}
-  catch{data=null;clear(list);summary.textContent='Résultats indisponibles. Réessayez.'}
+  catch{data=null;clear(list);clear(checkList);summary.textContent='Résultats indisponibles. Réessayez.'}
   finally{refresh.disabled=false}
  }
  box.append(el('summary',{text:'Résultats des parcours de bêta'}),el('p',{class:'hint',text:'Dernier résultat par compte, appareil et étape. Les blocages apparaissent en premier. Les étapes non testées et les comptes suspendus sont exclus.'}),
-  el('div',{class:'row'},role,device,refresh),summary,list);
+  el('div',{class:'row'},role,device,refresh),summary,list,checkList);
  box.addEventListener('toggle',()=>{if(box.open)return load()});
  role.addEventListener('change',draw);device.addEventListener('change',draw);return box;
 }

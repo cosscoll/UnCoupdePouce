@@ -2317,9 +2317,9 @@ test('beta feedback preserves form contents after a server error',async()=>{
 
 test('UX release: clearly labelled 2026-12-15 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
- assert.match(html,/Suivi des tests · 17 décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-tests-20261217'));
- assert.ok(html.includes('/assets/style.css?v=ucp-tests-20261217'));
+ assert.match(html,/Essais sur appareil · 17 décembre 2026/);
+ assert.ok(html.includes('/assets/app.js?v=ucp-recette-20261217'));
+ assert.ok(html.includes('/assets/style.css?v=ucp-recette-20261217'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
  }
@@ -3688,5 +3688,28 @@ test('beta guide restores device results and opens a prefilled private report',a
   d.querySelector('.trial-step button').click();
   assert.match(d.querySelector('.beta-feedback-form [name=subject]').value,/Android/);
   assert.ok(!x.calls.some(c=>c.method==='POST'));
+ }finally{x.close()}
+});
+
+test('device checks require explicit reporting and preserve the revision when retesting',async()=>{
+ const x=await boot({'/api/beta/checks':{items:[]},
+  'PUT /api/beta/checks':c=>({items:[{...c.body,revision:'saved',updated_at:'2026-12-17T09:00:00Z',build:'test'}]})});
+ try{
+  const w=x.w,d=w.document;
+  d.querySelector('#beta-help').click();
+  [...d.querySelectorAll('.trial-progress button')].find(b=>b.textContent==='Mes essais sur appareil').click();await tick();
+  const box=d.querySelector('.check-sheet');
+  assert.ok(box);
+  assert.equal(x.calls.filter(c=>c.method==='PUT').length,0);
+  for(const [k,v] of Object.entries({scenario:'keyboard',browser:'chrome',version:'130',width:'390',device:'computer',state:'blocked'}))
+   input(w,'.check-sheet [name='+k+']',v);
+  submit(w,'.check-sheet form');await tick();
+  const redo=[...box.querySelectorAll('button')].find(b=>b.textContent==='Refaire cet essai');
+  redo.click();
+  assert.equal(box.querySelector('[name=state]').value,'');
+  input(w,'.check-sheet [name=state]','passed');submit(w,'.check-sheet form');await tick();
+  const changes=x.calls.filter(c=>c.method==='PUT');
+  assert.equal(changes[1].body.revision,'saved');
+  assert.equal(changes[1].body.width,390);
  }finally{x.close()}
 });

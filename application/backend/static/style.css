@@ -760,3 +760,12 @@ body[data-space=professional] .home-priority .eyebrow{color:#a04608}
 .trial-line{border-top:1px solid var(--line);padding:.75rem 0;overflow-wrap:anywhere}
 .trial-line p{margin:.25rem 0}
 .trial-admin button,.trial-progress button,.trial-step button,.trial-step select{min-height:44px;white-space:normal}
+
+.check-sheet form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:end;gap:12px}
+.check-sheet form>:is(:first-child,.hint,:last-child){grid-column:1/-1}
+.check-sheet :is(input,select,label){min-width:0;width:100%}
+.check-sheet button{white-space:normal;min-height:44px}
+.check-sheet [hidden]{display:none}
+.check-sheet .trial-line,.check-summary{margin-top:1rem}
+.trial-progress button{margin:4px 6px 4px 0}
+@media(max-width:600px){.check-sheet form{grid-template-columns:1fr}.check-sheet button{width:100%}}
