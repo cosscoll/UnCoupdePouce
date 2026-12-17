@@ -1922,6 +1922,26 @@ function applicationHistory(a){
    el('time',{datetime:stamp,text:new Date(stamp).toLocaleString('fr-FR',{dateStyle:'medium',timeStyle:'short'})})))));
 }
 
+// Filter the complete authorized list before mounting at most 20 entries.
+function listWindow(container,label,summary){
+ const size=20;
+ const nav=el('nav',{class:'row','aria-label':label});
+ summary.tabIndex=-1;
+ container.append(nav);
+ return (rows,offset,draw)=>{
+  const page=Math.min(Math.max(0,Math.floor(offset/size)),Math.max(0,Math.ceil(rows.length/size)-1));
+  const start=page*size;
+  clear(nav);nav.hidden=rows.length<=size;
+  if(!nav.hidden){
+   const move=delta=>{draw(start+delta*size);summary.focus()};
+   const back=button('Précédent',()=>move(-1)),next=button('Suivant',()=>move(1));
+   back.disabled=page===0;next.disabled=start+size>=rows.length;
+   nav.append(back,el('span',{class:'small',text:'Page '+(page+1)+' sur '+Math.ceil(rows.length/size)}),next);
+   summary.textContent+=' Résultats '+(start+1)+' à '+Math.min(rows.length,start+size)+'.';
+  }
+  return rows.slice(start,start+size);
+ };
+}
 async function renderApplications(n,{applicationId,memberId,fromNotice,applicationFilters}={}){
  const epoch=renderEpoch;
  n.append(heading('Vos candidatures.','Suivez vos réponses et les possibilités d’échange pour chaque projet.'));
@@ -1963,8 +1983,10 @@ async function renderApplications(n,{applicationId,memberId,fromNotice,applicati
   input.value='';filter.querySelector('select').value='all';memberSelect.value='all';draw();input.focus();
  },'outline');
  n.append(quick,el('div',{class:'row'},search,filter,memberOptions.size?member:null,reset),el('div',{'aria-live':'polite','aria-atomic':'false','aria-relevant':'text'},result,list));
+ const pageItems=listWindow(n,'Pages des candidatures',result);
  const explanations={not_selected:'La messagerie s’ouvre après sélection et selon les droits de test actifs.',closed:'Projet clôturé : les échanges sont fermés.',project_suspended:'Le demandeur a suspendu le projet. Les échanges sont interrompus jusqu’à sa reprise.',unavailable:'L’accès aux échanges est actuellement suspendu. Consultez votre profil ou contactez l’assistance.',linked_inactive:'Le profil lié est inactif. Consultez Mon entreprise.',test_access_required:'Candidature sélectionnée. L’accès messagerie de test doit être activé par l’administrateur.',available:'Vous pouvez échanger avec le demandeur.'};
- function draw(){
+ function draw(offset=0){
+  if(!Number.isInteger(offset))offset=0;
   clear(list);const value=filter.querySelector('select').value;
   const profileItems=items.filter(a=>memberSelect.value==='all'||(a.linked_profile_id?String(a.linked_profile_id):'individual')===memberSelect.value);
   for(const [status,control] of quickControls){
@@ -1979,9 +2001,10 @@ async function renderApplications(n,{applicationId,memberId,fromNotice,applicati
    return terms.every(term=>description.includes(term));
   });
   reset.disabled=!input.value&&value==='all'&&memberSelect.value==='all';
-  result.textContent=visible.length===0?'Aucune candidature pour ce filtre.':visible.length===1?'1 candidature affichée.':visible.length+' candidatures affichées.';
+  result.textContent=visible.length===0?'Aucune candidature pour ce filtre.':visible.length===1?'1 candidature affichée.':visible.length+' candidatures trouvées.';
 
-  for(const a of visible){
+  if(offset===-1)offset=visible.findIndex(a=>a.id===applicationId);
+  for(const a of pageItems(visible,offset,draw)){
    const state=a.conversation_state||(a.status==='accepted'?'unavailable':'not_selected');
    const card=panel(a.title);
    card.id='application-'+a.id;card.tabIndex=-1;
@@ -2032,7 +2055,7 @@ async function renderApplications(n,{applicationId,memberId,fromNotice,applicati
   }
  }
  memberSelect.addEventListener('change',draw);input.addEventListener('input',draw);
- filter.querySelector('select').addEventListener('change',draw);draw();
+ filter.querySelector('select').addEventListener('change',draw);draw(-1);
 }
 async function renderConversations(n,{conversationId,returnApplicationId,applicationFilters}={}){
  if(appState.user.role==='professional'&&returnApplicationId&&returnApplicationId===conversationId){
@@ -2065,12 +2088,14 @@ async function renderConversations(n,{conversationId,returnApplicationId,applica
   openChat(chat,a,drafts);
   if(chat.isConnected)chat.querySelector('h3').focus();
  }
- function draw(){
+ const pageThreads=listWindow(sidebar,'Pages des conversations',count);
+ function draw(offset=0){
+  if(!Number.isInteger(offset))offset=0;
   const q=normalize(filter.value.trim());
   const matches=items.filter(a=>normalize([a.title,a.peer,a.linked_artisan_alias].filter(Boolean).join(' ')).includes(q));
   clear(list);buttons.clear();
-  count.textContent=matches.length+' conversation(s) affichée(s) sur '+items.length;
-  for(const a of matches){
+  count.textContent=matches.length+(matches.length===1?' conversation sur ':' conversations sur ')+items.length;
+  for(const a of pageThreads(matches,offset,draw)){
    const control=button(a.title+' · '+a.peer,()=>select(a),'conversation-choice');
    control.setAttribute('aria-pressed',String(a.application_id===selected));
    control.setAttribute('aria-label','Ouvrir la conversation du projet '+a.title+' avec '+a.peer);
@@ -2097,7 +2122,7 @@ async function renderConversations(n,{conversationId,returnApplicationId,applica
   }
   if(!matches.length)list.append(el('p',{class:'hint',text:'Aucune conversation ne correspond à cette recherche.'}));
  }
- filter.addEventListener('input',draw);draw();
+ filter.addEventListener('input',draw);draw(requested?items.indexOf(requested):0);
  if(requested)select(requested);
 }
 function privatePhotoControl(message,path,moderation=false){

@@ -2318,7 +2318,7 @@ test('beta feedback preserves form contents after a server error',async()=>{
 test('UX release: clearly labelled 2026-12-15 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
  assert.match(html,/Recherche de chantiers · 17 décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-pages-20261217'));
+ assert.ok(html.includes('/assets/app.js?v=ucp-inbox-20261217'));
  assert.ok(html.includes('/assets/style.css?v=ucp-pages-20261217'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
@@ -3725,4 +3725,30 @@ test('pro search asks for a bounded page and carries its publication cutoff',asy
   assert.match(d.querySelector('.project-pages').textContent,/Page 2 sur 2/);
   assert.match(d.querySelector('#view').textContent,/21 à 22 sur 22/);
  }finally{x.close()}
+});
+
+test('Long inboxes filter all results before drawing pages of twenty',async()=>{
+ for(const view of ['applications','conversations']){
+  const items=Array.from({length:43},(_,i)=>({id:i+1,application_id:i+1,title:'Plomberie '+(i+1),
+   peer:'Alice',status:'accepted',project_status:'selected',conversation_state:'available',
+   town:'Toulouse',trade:'plomberie',subscription_active:1}));
+  const x=await boot({'/api/session':{id:2,name:'Artisan',role:'professional',csrf:'pro-token'},
+   '/api/my-applications':{items},'/api/conversations':{items}},null,'http://localhost:8765/professionnel#'+view);
+  try{
+   const d=x.w.document,apps=view==='applications';
+   const rows=()=>d.querySelectorAll(apps?'[id^="application-"].panel':'.conversation-choice');
+   const search=apps?'input[name="application_search"]':'.conversation-search-label input';
+   const next=()=>d.querySelector('nav[aria-label^="Pages des"] button:last-child').click();
+   assert.equal(rows().length,20);
+   next();next();
+   assert.equal(rows().length,3);
+   input(x.w,search,'plomberie 12');
+   assert.equal(rows().length,1);
+   assert.match(rows()[0].textContent,/Plomberie 12/);
+   input(x.w,search,'');
+   assert.equal(rows().length,20);
+   assert.match(rows()[0].textContent,/Plomberie 1(?:\D|$)/);
+   assert.equal(x.calls.filter(c=>c.url.includes('/messages')).length,0);
+  }finally{x.w.close()}
+ }
 });

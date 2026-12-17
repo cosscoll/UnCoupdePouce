@@ -1497,15 +1497,33 @@ def own_application_for_project(project_id:Annotated[int,PathParam(ge=1,le=92233
                       (user['id'],project_id)).fetchone()
         return {'application':dict(row) if row else None}
 
+# Both summaries enforce the same participant/moderation rules as
+# check_conversation(..., allow_locked=True). Never serialize these internal flags.
+_CHAT_PARTICIPANTS = """
+    JOIN users applicant ON applicant.id=applications.professional_id
+    JOIN users requester ON requester.id=projects.requester_id
+    LEFT JOIN profiles ON profiles.user_id=applications.professional_id
+    LEFT JOIN enterprise_artisans linked ON linked.id=applications.linked_profile_id"""
+_CHAT_VISIBLE = """
+    applications.status='accepted' AND projects.status!='closed'
+    AND applicant.suspended=0 AND requester.suspended=0
+    AND projects.hidden=0 AND projects.suspended=0 AND profiles.approved=1"""
+
+
 @app.get('/api/my-applications')
 def my_applications(user=Depends(require('professional'))):
     with authenticated_db(user,write=False) as c:
-        rows=c.execute('''SELECT applications.id,applications.project_id,applications.linked_profile_id,applications.status,applications.created_at AS submitted_at,
+        rows=c.execute(f'''SELECT applications.id,applications.project_id,applications.linked_profile_id,applications.status,applications.created_at AS submitted_at,
         t.reviewed_at,projects.title,projects.trade,projects.town,projects.status AS project_status,projects.applications_paused AS project_paused,
         projects.cancelled AS project_cancelled,projects.suspended AS project_suspended,
-        linked.alias AS linked_artisan_alias FROM applications JOIN projects ON projects.id=applications.project_id
+        linked.alias AS linked_artisan_alias,
+        CASE WHEN {_CHAT_VISIBLE} THEN
+            CASE WHEN applications.linked_profile_id IS NOT NULL AND COALESCE(linked.is_active,0)=0 THEN 'linked_inactive'
+                 WHEN profiles.subscription_active=1 THEN 'available' ELSE 'test_access_required' END
+            ELSE 'unavailable' END AS chat_access
+        FROM applications JOIN projects ON projects.id=applications.project_id
         LEFT JOIN candidate_tracking t ON t.application_id=applications.id
-        LEFT JOIN enterprise_artisans linked ON linked.id=applications.linked_profile_id
+        {_CHAT_PARTICIPANTS}
         WHERE applications.professional_id=? ORDER BY applications.id DESC''',(user['id'],)).fetchall()
         # Historical notifications use a project ID for closure, an application ID otherwise.
         events={}
@@ -1528,18 +1546,12 @@ def my_applications(user=Depends(require('professional'))):
         items=[]
         for row in rows:
             item=restrict_public_fields(dict(row),{'title':'Projet','town':'Commune non affichée','trade':'Métier non affiché'})
+            access=item.pop('chat_access')
             state='not_selected'
             if row['project_status']=='closed':state='closed'
             elif row['project_suspended']:state='project_suspended'
             elif row['status']=='accepted':
-                try:access=check_conversation(c,row['id'],user['id'],allow_locked=True)
-                except HTTPException as exc:
-                    if exc.status_code not in (403,404):raise
-                    state='unavailable'
-                else:
-                    if access['linked_profile_id'] and not access['linked_active']:state='linked_inactive'
-                    elif not access['subscription_active']:state='test_access_required'
-                    else:state='available'
+                state=access
             project_id=item.pop('project_id')
             if project_id in searchable or state=='available':item['viewable_project_id']=project_id
             item['conversation_state']=state
@@ -1619,31 +1631,26 @@ def accept(application_id:int,user=Depends(require('requester'))):
 def conversations(user=Depends(get_user)):
     with authenticated_db(user,write=False) as c:
         if user['role']=='requester':
-            peer,owner='applications.professional_id','projects.requester_id'
+            peer,owner='applicant','projects.requester_id'
         elif user['role']=='professional':
-            peer,owner='projects.requester_id','applications.professional_id'
+            peer,owner='requester','applications.professional_id'
         else:
             return {'items':[]}
-        items=c.execute(f"""SELECT applications.id AS application_id,projects.title,users.name AS peer,
+        items=c.execute(f"""SELECT applications.id AS application_id,projects.title,{peer}.name AS peer,
                    profiles.subscription_active,applications.linked_profile_id,linked.is_active AS linked_active,
                    linked.alias AS linked_artisan_alias,projects.id AS project_id,recent.created_at AS last_message_at
                FROM applications JOIN projects ON applications.project_id=projects.id
-               JOIN users ON users.id={peer} JOIN profiles ON profiles.user_id=applications.professional_id
-               LEFT JOIN enterprise_artisans linked ON linked.id=applications.linked_profile_id
+               {_CHAT_PARTICIPANTS}
                LEFT JOIN messages recent ON recent.id=(
                    SELECT m.id FROM messages m WHERE m.application_id=applications.id
                    AND profiles.subscription_active=1
                    AND (applications.linked_profile_id IS NULL OR linked.is_active=1)
                    ORDER BY m.id DESC LIMIT 1)
-               WHERE applications.status=? AND {owner}=? AND projects.status!='closed'
+               WHERE {_CHAT_VISIBLE} AND {owner}=?
                ORDER BY CASE WHEN recent.id IS NULL THEN 1 ELSE 0 END,recent.id DESC,applications.id DESC""",
-               ('accepted',user['id'])).fetchall()
-        visible=[]
-        for item in items:
-            try:check_conversation(c,item['application_id'],user['id'],allow_locked=True)
-            except HTTPException as exc:
-                if exc.status_code not in (403,404):raise
-            else:visible.append(restrict_public_fields(dict(item),{'title':'Projet','peer':'Compte participant','linked_artisan_alias':'Profil artisan'}))
+               (user['id'],)).fetchall()
+        visible=[restrict_public_fields(dict(item),{'title':'Projet','peer':'Compte participant',
+                  'linked_artisan_alias':'Profil artisan'}) for item in items]
     return {'items':visible}
 
 def check_conversation(c,aid,uid,allow_locked=False,*,allow_project_suspension=False):
