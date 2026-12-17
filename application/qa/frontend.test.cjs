@@ -2317,9 +2317,9 @@ test('beta feedback preserves form contents after a server error',async()=>{
 
 test('UX release: clearly labelled 2026-12-15 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
- assert.match(html,/Alertes en arrière-plan · 16 décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-push-20261216'));
- assert.ok(html.includes('/assets/style.css?v=ucp-push-20261216'));
+ assert.match(html,/Récapitulatif et suivi des alertes · 17 décembre 2026/);
+ assert.ok(html.includes('/assets/app.js?v=ucp-recap-20261217'));
+ assert.ok(html.includes('/assets/style.css?v=ucp-recap-20261217'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
  }
@@ -3656,5 +3656,24 @@ test('background delivery is disabled until requested and supports local opt-out
   assert.equal(x.calls.find(c=>c.method==='PUT').body.endpoint,sub.endpoint);
   [...box.querySelectorAll('button')].find(b=>b.textContent==='Désactiver ici').click();await tick();await tick();
   assert.equal(removed,1);
+ }finally{x.close()}
+});
+
+test('digest preview respects topic choices and disappears when filters change',async()=>{
+ const x=await boot({'/api/notifications':{items:[],unread:2},
+  'POST /api/notifications/digest':{subject:'2 notifications non lues',body:'Messagerie — 2',recipient:'prive@ucp.invalid',groups:[{label:'Messagerie',topic:'messages',count:2}],eml:'Subject: UCP'}},
+  null,'http://localhost:8765/#notifications');
+ try{
+  const w=x.w,d=w.document;
+  const checks=d.querySelectorAll('.mail-digest input');
+  for(const item of checks)item.checked=item.parentElement.textContent.includes('Messagerie');
+  submit(w,'.mail-digest form');await tick();
+  const post=x.calls.find(c=>c.method==='POST');
+  assert.equal(post.body.topics.join(','),'messages');
+  assert.equal(post.body.period,'week');
+  assert.match(d.querySelector('.digest-result').textContent,/Messagerie — 2/);
+  d.querySelector('[name=digest_period]').dispatchEvent(new w.Event('change',{bubbles:true}));
+  assert.equal(d.querySelector('.digest-result').textContent,'');
+  assert.equal(x.calls.filter(c=>c.method==='POST').length,1);
  }finally{x.close()}
 });

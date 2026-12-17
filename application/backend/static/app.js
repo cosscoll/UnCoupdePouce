@@ -2631,7 +2631,53 @@ const foregroundNotices=(()=>{
  }
  return {mount,badge,stop,session(){if(active&&!live(active))stop();if(view?.actor!==appState.user)view=null}};
 })();
+function mailDigest(valid,topics,openTopic){
+ const box=el('details',{class:'mail-digest'});
+ const period=field('Période','digest_period','select',{options:{week:'7 derniers jours',day:'Dernières 24 heures',all:'Toutes les dates'}});
+ const checks=Object.entries(topics).filter(([k])=>k!=='all').map(([key,title])=>({key,title,input:el('input',{type:'checkbox',checked:true})}));
+ const submit=el('button',{class:'outline',type:'submit',text:'Préparer mon récapitulatif'});
+ const form=el('form',{},period,el('fieldset',{},el('legend',{text:'Sujets à inclure'}),checks.map(c=>el('label',{},c.input,c.title))),submit);
+ const result=el('div',{class:'digest-result'}),info=el('p',{role:'status',class:'hint'});
+ let turn=0;
+ function reset(){turn++;clear(result);info.textContent='';submit.disabled=false}
+ form.addEventListener('change',reset);
+ form.addEventListener('submit',async e=>{
+  e.preventDefault();if(!valid()||submit.disabled)return;
+  reset();
+  const body={period:period.querySelector('select').value,topics:checks.filter(c=>c.input.checked).map(c=>c.key)};
+  if(!body.topics.length){info.textContent='Sélectionnez au moins un sujet.';return}
+  const index=turn;submit.disabled=true;info.textContent='Préparation du récapitulatif…';
+  try{
+   const data=await api('/notifications/digest',{method:'POST',body});
+   if(!valid()||index!==turn)return;
+   info.textContent='Aperçu privé pour '+data.recipient+' · Aucun envoi.';
+   const save=button('Télécharger le fichier .eml',()=>{
+    if(!valid()||index!==turn)return;
+    const url=URL.createObjectURL(new Blob([data.eml],{type:'message/rfc822'}));
+    const a=el('a',{href:url,download:'UCP-recapitulatif.eml'});document.body.append(a);a.click();a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+   });
+   result.append(el('h3',{text:data.subject}),el('p',{class:'digest-copy',text:data.body}),save);
+   const shortcuts=el('div',{class:'row'});
+   for(const g of data.groups)if(g.count)shortcuts.append(button(g.label+' · Voir les non lues',()=>openTopic(g.topic),'link'));
+   if(shortcuts.children.length)result.append(el('p',{class:'hint',text:'Ouvrir les notifications non lues de ce sujet, toutes dates confondues.'}),shortcuts);
+  }catch(err){if(valid()&&index===turn&&!err.stale)info.textContent='Aperçu indisponible. Réessayez.'}
+  finally{if(valid()&&index===turn)submit.disabled=false}
+ });
+ box.append(el('summary',{text:'Récapitulatif par e-mail · Simulation'}),el('p',{class:'small',text:'Choisissez les notifications non lues à compter. Le fichier s’ouvre dans une messagerie compatible. Il ne contient aucun texte de conversation. Les alertes de recherche sont suivies séparément.'}),form,info,result);
+ return {box,reset};
+}
+function deliveryHistory(host,rows,remove){
+ clear(host);
+ if(!rows?.length)return;
+ const reasons={accepted:'Accepté par le service du navigateur',expired:'Abonnement expiré ou supprimé. Réactivez les alertes.',temporary:'Service temporairement indisponible. Réessayez plus tard.',limited:'Envois limités. Patientez avant un nouveau test.',network:'Connexion interrompue. Réception inconnue.',authorization:'Autorisation refusée par le service. Contactez l’assistance.',rejected:'Envoi refusé. Vérifiez cet appareil.'};
+ const names={mission:'Chantier',notice:'Notification',test:'Test'};
+ const list=el('ol');
+ for(const row of rows)list.append(el('li',{},el('strong',{text:names[row.kind]+' · '+new Date(row.created_at).toLocaleString('fr-FR',{dateStyle:'short',timeStyle:'short'})}),el('p',{text:reasons[row.outcome]||'État inconnu'})));
+ host.append(el('h3',{text:'Derniers essais de cette session'}),el('p',{class:'hint',text:'Les dix derniers essais au maximum. Une acceptation ne confirme pas la réception sur votre écran.'}),list,button('Effacer cet historique',remove,'link'));
+}
 function deviceControls(valid){
+ const historyBox=el('div',{class:'delivery-history'});
  const box=el('details',{class:'signal-settings push-settings'});
  const status=el('p',{class:'status-note',role:'status'});
  const actions=el('div',{class:'signal-actions device-actions'});
@@ -2681,11 +2727,17 @@ function deviceControls(valid){
   return all?'Envoi arrêté sur toutes vos sessions.':'Envoi arrêté sur cette session.';
  }
  async function test(){
-  await api(path+'/test',{method:'POST'});
+  try{await api(path+'/test',{method:'POST'})}
+  finally{if(valid())try{settings=await api(path)}catch{}}
+
   return 'Le service du navigateur a accepté le test. Vérifiez les notifications de votre appareil.';
  }
  function paint(note){
   actions.replaceChildren();
+  deliveryHistory(historyBox,settings?.history,()=>run(async()=>{
+   settings=await api(path+'/history',{method:'DELETE'});
+   return 'Historique de cette session effacé.';
+  }));
   const ready=settings?.public_key&&registration?.active&&registration?.pushManager;
   const blocked=supported()&&Notification.permission==='denied';
   const fallback=!settings?'Impossible de vérifier les appareils.':!settings.public_key?'Envoi en arrière-plan indisponible.':blocked?'Notifications bloquées dans le navigateur.':!ready?'Navigateur incompatible ou installation incomplète. Sur iPhone, ouvrez UCP depuis l’écran d’accueil.':'';
@@ -2704,7 +2756,7 @@ function deviceControls(valid){
  }
  box.append(el('summary',{text:'Recevoir les alertes quand UCP est fermé'}),
   el('p',{class:'small',text:'Sur un appareil personnel, autorisez le service de notification de votre navigateur. UCP conserve un identifiant chiffré pour cette session. La déconnexion ou l’expiration de la session arrête les envois.'}),
-  el('p',{class:'small',text:'Seul un avis générique apparaît à l’écran. Les sujets et heures silencieuses se règlent ci-dessous. Le test manuel ignore les heures silencieuses. La réception dépend du réseau et de votre appareil.'}),status,hint,actions);
+  el('p',{class:'small',text:'Seul un avis générique apparaît à l’écran. Les sujets et heures silencieuses se règlent ci-dessous. Le test manuel ignore les heures silencieuses. La réception dépend du réseau et de votre appareil.'}),status,hint,actions,historyBox);
  box.addEventListener('toggle',()=>{if(current())return run(load)});
  return box;
 }
@@ -2739,8 +2791,14 @@ async function renderNotifications(n,{showUnread=false}={}){
   const result=await action(()=>api('/notifications/read-all'+suffix,{method:'POST'}));if(result&&valid())await load(true)});markAll.disabled=true;
  const alertBox=el('section',{class:'panel search-alerts',hidden:true,'aria-label':'Alertes de chantier'});
  const signalHost=el('div');
- n.append(deviceControls(valid),signalHost,alertBox,count,el('div',{class:'row'},filter,topicField,button('Actualiser',()=>load(true)),markAll),el('div',{class:'row'},savedInfo,remember),applied,status,list,more);
+ const digest=mailDigest(valid,topics,async key=>{
+  if(!valid())return;
+  topic.value=key;select.value='unread';
+  if(await load(true)&&valid()){digest.box.open=false;topic.focus()}
+ });
+ n.append(deviceControls(valid),signalHost,digest.box,alertBox,count,el('div',{class:'row'},filter,topicField,button('Actualiser',()=>load(true)),markAll),el('div',{class:'row'},savedInfo,remember),applied,status,list,more);
  function counter(value,scoped){
+  digest.reset();
   foregroundNotices.badge(value);
   const filtered=appliedTopic!=='all';
   count.textContent=value+' notification(s) non lue(s) au total'+(filtered?' · '+scoped+' pour ce sujet':'');

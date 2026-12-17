@@ -1778,6 +1778,8 @@ def account_export(user=Depends(get_user)):
         own_feedback=[dict(r) for r in c.execute('SELECT project_id,application_id,rating,comment,created_at FROM project_feedback WHERE requester_id=? ORDER BY created_at DESC',(user['id'],))]
         own_view=notification_view(c,user['id'])
         own_signal=notification_signal.preferences(c,user['id'])
+        own_delivery=[dict(r) for r in c.execute('''SELECT h.kind,h.outcome,h.created_at FROM push_history h
+            JOIN sessions s ON s.token_hash=h.sid WHERE s.user_id=? ORDER BY h.created_at DESC''',(user['id'],))]
         own_reviews=[dict(r) for r in c.execute("""SELECT r.application_id,r.body,r.state,r.submitted,r.decided
             FROM shared_reviews r JOIN project_feedback f ON f.application_id=r.application_id
             WHERE f.requester_id=?""",(user['id'],))]
@@ -1789,7 +1791,7 @@ def account_export(user=Depends(get_user)):
     return {'laboratory':True,'user':{'email':user['email'],'name':user['name'],'role':user['role'],'login_alias':user['login_alias']},
             'profile':dict(profile) if profile else None,'beta_interest':dict(interest) if interest else None,
             'own_projects':projects_owned,'own_applications':applications_owned,'own_messages':messages_owned,
-            'notification_view':own_view,'notification_signal':own_signal,'own_shared_reviews':own_reviews,'trade_declaration':dict(declaration) if declaration else None,
+            'notification_view':own_view,'notification_signal':own_signal,'own_push_history':own_delivery,'own_shared_reviews':own_reviews,'trade_declaration':dict(declaration) if declaration else None,
             'subscription_simulation':subscription_history,'insurance_sample':sample,'candidate_tracking':own_tracking,'own_notifications':own_notices,'own_activity':own_activity,'own_commune_centres':own_centres,'own_search_alerts':own_alerts,'own_saved_searches':own_searches,'own_project_favorites':own_favorites,'own_enterprise':dict(own_enterprise) if own_enterprise else None,
             'own_linked_artisans':own_linked_artisans,'own_drafts':own_drafts,'own_photos':own_photos,'own_reports':own_reports,'own_support':own_support,'own_showcases':own_showcases,'own_feedback':own_feedback}
 
@@ -2222,6 +2224,7 @@ from professional_showcase import install as install_showcase
 import commune_distance
 import notification_signal
 import device_push
+import mail_digest
 from saved_searches import install as install_saved_searches
 from project_favorites import install as install_favorites
 from demo_access import install as install_demo_access
@@ -2239,6 +2242,7 @@ with initialization:
     install_showcase(sys.modules[__name__])
     notification_signal.install(sys.modules[__name__])
     device_push.install(sys.modules[__name__])
+    mail_digest.install(sys.modules[__name__])
     commune_distance.install(sys.modules[__name__])
     install_saved_searches(sys.modules[__name__])
     install_favorites(sys.modules[__name__])

@@ -101,21 +101,41 @@ def status(c,user,sender):
     row=c.execute('SELECT last_status FROM push_devices WHERE sid=?',(user['session_token_hash'],)).fetchone()
     count=c.execute('''SELECT COUNT(*) FROM push_devices d JOIN sessions s ON s.token_hash=d.sid
                        WHERE s.user_id=? AND s.expires>?''',(user['id'],int(time.time()))).fetchone()[0]
-    return dict(public_key=sender.public if sender else None,enabled=bool(row),devices=count,
+    history=[dict(r) for r in c.execute('''SELECT outcome,kind,created_at FROM push_history
+                WHERE sid=? ORDER BY created_at DESC,token DESC LIMIT 10''',(user['session_token_hash'],))]
+    return dict(history=history,public_key=sender.public if sender else None,enabled=bool(row),devices=count,
                 delivery=row['last_status'] if row else None)
 
 
-def attempt(m,sender,record):
+def attempt(m,sender,record,kind='notice'):
+    args=(record['sid'],record['sealed'])
+    with m.connect() as c:
+        active=c.execute("""SELECT 1 FROM push_devices d JOIN sessions s ON s.token_hash=d.sid
+            JOIN users u ON u.id=s.user_id WHERE d.sid=? AND d.sealed=? AND s.expires>? AND u.suspended=0""",
+            (*args,int(time.time()))).fetchone()
+        if not active:return False
     try:code=sender.send(record)
     except Exception:code=0
     delivered=200<=code<300
+    reason=('accepted' if delivered else 'expired' if code in (404,410) else 'limited' if code==429
+            else 'authorization' if code in (401,403) else 'network' if not code else 'temporary' if code>=500 else 'rejected')
     with m.connect() as c:
-        args=(record['sid'],record['sealed'])
-        if code in (404,410):
-            c.execute('DELETE FROM push_devices WHERE sid=? AND sealed=?',args)
-        else:
-            c.execute('UPDATE push_devices SET last_status=? WHERE sid=? AND sealed=?',
-                      ('accepted' if delivered else 'failed',*args))
+        c.execute('BEGIN IMMEDIATE')
+        try:
+            if not c.execute('SELECT 1 FROM push_devices WHERE sid=? AND sealed=?',args).fetchone():return delivered
+            if reason=='expired':
+                c.execute('DELETE FROM push_devices WHERE sid=? AND sealed=?',args)
+            else:
+                c.execute('UPDATE push_devices SET last_status=? WHERE sid=? AND sealed=?',
+                          ('accepted' if delivered else 'failed',*args))
+            sid=record['sid']
+            c.execute('INSERT INTO push_history(token,sid,kind,outcome,created_at) VALUES(?,?,?,?,?)',
+                      (secrets.token_hex(16),sid,kind,reason,datetime.now(timezone.utc).isoformat()))
+            c.execute("""DELETE FROM push_history WHERE sid=? AND token NOT IN
+                (SELECT token FROM push_history WHERE sid=? ORDER BY created_at DESC,token DESC LIMIT 10)""",(sid,sid))
+            c.commit()
+        finally:
+            if c.in_transaction:c.rollback()
     return delivered
 
 
@@ -188,7 +208,7 @@ def dispatch(m,sender,batch):
                 if time.monotonic()>=deadline:return
                 for device in matching_devices(m,row['uid'],pid,radius_only):
                     if time.monotonic()>=deadline:return
-                    attempt(m,sender,device)
+                    attempt(m,sender,device,"mission")
         except Exception:
             continue
 
@@ -200,6 +220,10 @@ def install(m):
           sid TEXT PRIMARY KEY REFERENCES sessions(token_hash) ON DELETE CASCADE,
           fingerprint TEXT NOT NULL UNIQUE,sealed TEXT NOT NULL,enabled_at BIGINT NOT NULL,
           since_id BIGINT NOT NULL,last_status TEXT NOT NULL,test_after BIGINT NOT NULL DEFAULT 0);
+          CREATE TABLE IF NOT EXISTS push_history(
+            token TEXT PRIMARY KEY,sid TEXT NOT NULL REFERENCES sessions(token_hash) ON DELETE CASCADE,
+            kind TEXT NOT NULL,outcome TEXT NOT NULL,created_at TEXT NOT NULL);
+          CREATE INDEX IF NOT EXISTS idx_push_history ON push_history(sid,created_at DESC);
           CREATE TABLE IF NOT EXISTS push_project_receipts(
             sid TEXT NOT NULL REFERENCES push_devices(sid) ON DELETE CASCADE,
             project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -251,6 +275,12 @@ def install(m):
             else:c.execute('DELETE FROM push_devices WHERE sid=?',(user['session_token_hash'],))
             return status(c,user,sender)
 
+    @m.app.delete('/api/account/push-device/history')
+    def clear_history(user=Depends(m.get_user)):
+        with m.authenticated_db(user,write=True) as c:
+            c.execute('DELETE FROM push_history WHERE sid=?',(user['session_token_hash'],))
+            return status(c,user,sender)
+
     @m.app.post('/api/account/push-device/test')
     def test_device(user=Depends(m.get_user)):
         if not sender:m.error(503,'Service indisponible.')
@@ -259,5 +289,5 @@ def install(m):
             if not r:m.error(404,'Activez cet appareil.')
             if r['test_after']>int(time.time()):m.error(429,'Attendez une minute avant un nouveau test.')
             c.execute('UPDATE push_devices SET test_after=? WHERE sid=?',(int(time.time())+60,r['sid']))
-        if not attempt(m,sender,r):m.error(503,'Test non accepté. Vérifiez la connexion ou réactivez cet appareil.')
+        if not attempt(m,sender,r,"test"):m.error(503,'Test non accepté. Vérifiez la connexion ou réactivez cet appareil.')
         return {'accepted':True}
