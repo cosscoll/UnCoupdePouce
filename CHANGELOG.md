@@ -1,5 +1,15 @@
 # UCP · Journal des modifications
 
+## 18 décembre 2026 — R27 · Candidatures et messagerie
+
+[Version 0f8b1bc](https://github.com/cosscoll/UnCoupdePouce/commit/0f8b1bca057ec7c1df2a1e9baa44cb78a5bea138) · [Préproduction](https://ucp-preproduction.vercel.app)
+
+- Affichage par pages de 20 après recherche dans la liste complète. Accès direct à la page d’une candidature ou d’un échange depuis une notification.
+- Contrôles de visibilité intégrés aux requêtes de liste. Vérification individuelle maintenue pour lire ou envoyer des messages.
+- Sur SQLite avec 1 000 candidatures sélectionnées et 10 000 messages fictifs, les SELECT passent de 2 004 à 4 pour les candidatures et de 2 003 à 3 pour chaque liste de conversations. L’API transmet encore toutes les lignes autorisées.
+- 195 tests serveur réussis dont un scénario à quatre requêtes simultanées. Navigation simulée sur 43 lignes. Suite jsdom non exécutée.
+- Vercel confirme le déploiement. Une erreur 500 non reproduite reste à surveiller. Le script et la route de santé renvoient 401 hors connexion. R27 reste ouvert pour les mesures PostgreSQL et les essais authentifiés sur appareil. Chapitre 17.7 ajouté.
+
 ## 17 décembre 2026 — R27 · Recherche professionnelle et volumétrie
 
 [Version 8ea7f1e](https://github.com/cosscoll/UnCoupdePouce/commit/8ea7f1ec3dbb49c31d96ddfcbf17f7f10c8d36ea) · [Préproduction](https://ucp-preproduction.vercel.app)
