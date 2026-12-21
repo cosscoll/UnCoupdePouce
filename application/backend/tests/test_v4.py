@@ -232,5 +232,7 @@ def test_database_backup_restore_photos_and_session_revocation(setup,tmp_path):
         assert c.execute('SELECT count(*) FROM photos').fetchone()[0]==1
         assert c.execute('SELECT count(*) FROM projects').fetchone()[0]==1
         assert c.execute('SELECT count(*) FROM sessions').fetchone()[0]==0
+        assert c.execute('SELECT count(*) FROM session_devices').fetchone()[0]==0
+        assert not c.execute('PRAGMA foreign_key_check').fetchall()
         assert c.execute('PRAGMA integrity_check').fetchone()[0]=='ok'
     with pytest.raises(ValueError):backup.copy_database(saved,restored)

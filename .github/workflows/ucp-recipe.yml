@@ -41,8 +41,8 @@ jobs:
         env:
           UCP_RECIPE_PASSWORD: recipe-${{ github.run_id }}-${{ github.run_attempt }}
         run: python -u qa/recipe.py --postgres --browser
-      - name: Raccourci clavier et brouillon
+      - name: Parcours de l’interface
         if: always() && !cancelled()
         run: |
           npm ci --prefix qa --ignore-scripts
-          node --test --test-name-pattern='skip navigation preserves' qa/frontend.test.cjs
+          node --test qa/frontend.test.cjs

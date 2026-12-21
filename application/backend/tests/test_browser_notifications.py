@@ -124,10 +124,10 @@ def test_browser_notification_to_chantier_on_phone_and_desktop(setup):
                     post('/url',{'url':base+'/'+path+'#notifications'})
                     wait_for(lambda:script("return !!document.querySelector('#view article')"))
                     script("const s=document.querySelector('[name=notification_topic]');s.value='messages';s.dispatchEvent(new Event('change'))")
-                    wait_for(lambda:script("return document.querySelector('#view .status-note')?.textContent.includes('1 pour ce sujet')"))
+                    wait_for(lambda:script("return document.querySelector('#view #notification-total')?.textContent.includes('1 pour ce sujet')"))
                     assert script('return document.documentElement.scrollWidth <= innerWidth')
                     click('Marquer comme lu · Messagerie')
-                    wait_for(lambda:script("return document.querySelector('#view .status-note')?.textContent.includes('0 pour ce sujet')"))
+                    wait_for(lambda:script("return document.querySelector('#view #notification-total')?.textContent.includes('0 pour ce sujet')"))
                     assert v[role].get('/api/notifications').json()['unread']>0
                     click('Ouvrir la conversation')
                     wait_for(lambda:script("return document.querySelectorAll('.chat-log .bubble').length===2"))

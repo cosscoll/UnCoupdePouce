@@ -3051,7 +3051,7 @@ function deviceControls(valid){
 async function renderNotifications(n,{showUnread=false}={}){
  const epoch=renderEpoch,actor=appState.user,valid=()=>epoch===renderEpoch;
  n.append(heading('Votre actualité UCP.','Retrouvez les candidatures, sélections, messages et réponses de l’assistance.'));
- const count=el('p',{class:'status-note','aria-live':'polite',text:'Chargement du compteur…'});
+ const count=el('p',{id:'notification-total',class:'status-note','aria-live':'polite',text:'Chargement du compteur…'});
  const filter=field('Afficher les notifications','notification_filter','select',{required:false,options:{all:'Toutes',unread:'Non lues'}}),select=filter.querySelector('select');
  const topics={all:'Tous les sujets',projects:'Chantiers et candidatures',messages:'Messagerie',support:'Assistance',account:'Compte et accès'};
  const topicField=field('Sujet','notification_topic','select',{required:false,options:topics}),topic=topicField.querySelector('select');

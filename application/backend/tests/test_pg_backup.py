@@ -104,6 +104,7 @@ def test_native_pg_backup_restore_keeps_data_photos_sequences_and_revokes_sessio
     saved_search=saved.json()
     archive=tmp_path/'fictional.dump';metadata=ops.backup(source,archive,pg.DATABASE_SCHEMA)
     assert metadata['tables']['sessions']==0 and metadata['tables']['resets']==0
+    assert all(metadata['tables'][name]==0 for name in ops.SESSION_DEPENDENTS)
     assert metadata['tables']['support_tickets']==1
     assert metadata['tables']['professional_showcases']==1
     assert metadata['tables']['saved_searches']==1

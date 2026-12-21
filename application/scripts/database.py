@@ -16,6 +16,8 @@ def copy_database(source,destination,restore=False):
             if src.execute('PRAGMA integrity_check').fetchone()[0]!='ok':raise ValueError('Base source corrompue')
             src.backup(dst)
             if restore:
+                # Device records reference the sessions that must not survive restore.
+                dst.execute('PRAGMA foreign_keys=ON')
                 dst.execute('DELETE FROM sessions')
                 dst.execute('DELETE FROM resets')
                 dst.commit()

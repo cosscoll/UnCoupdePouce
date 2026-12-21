@@ -21,7 +21,8 @@ def test_candidate_comparison_uses_each_actual_profile_and_no_contact_or_billing
     for a in items:
         assert a['verification_status']=='test_authorized' and a['eligible_for_selection'] is True
         assert a['submitted_at']
-        assert set(a)=={'id','status','professional_name','trade','town','linked_artisan_alias','trades','service_zones','submitted_at','verification_status','eligible_for_selection'}
+        assert set(a)=={'id','status','professional_name','trade','town','linked_artisan_alias','trades','service_zones','submitted_at','verification_status','eligible_for_selection','saved','tracking_revision'}
+        assert a['saved'] is False and a['tracking_revision']==0
     for client in [v['other'],v['pro'],v['admin']]:assert client.get(path).status_code==403
     assert v['requester'].get('/api/projects/9999999/applications').status_code==404
     assert call(v['intruder'],v['icsrf'],'post',f'/api/enterprise/artisans/{linked}/set-active',json={'active':False}).status_code==200

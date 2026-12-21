@@ -11,6 +11,8 @@ import psycopg
 from psycopg import sql
 
 AUTH_TABLES={'sessions','resets','auth_failures'}
+# Newer schemas also contain session-bound device registrations and delivery history.
+SESSION_DEPENDENTS={'session_devices','push_devices','push_history','push_project_receipts'}
 class BackupError(RuntimeError):pass
 
 def schema_name(value):
@@ -88,11 +90,12 @@ def backup(url,archive,schema='ucp_private'):
             snapshot=conn.execute('SELECT pg_export_snapshot()').fetchone()[0]
             counts=table_counts(conn,schema)
             if not {'users','projects','messages',*AUTH_TABLES}.issubset(counts):raise BackupError('Schéma UCP incomplet ; sauvegarde refusée.')
-            expected={t:0 if t in AUTH_TABLES else count for t,count in counts.items()}
+            excluded=AUTH_TABLES | (SESSION_DEPENDENTS & counts.keys())
+            expected={t:0 if t in excluded else count for t,count in counts.items()}
             fd=os.open(archive,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600);created=True
             with os.fdopen(fd,'wb') as stream:
                 args=['--format=custom','--no-owner','--no-privileges','--strict-names','--schema='+schema,'--snapshot='+snapshot]
-                args+=['--exclude-table-data='+schema+'.'+t for t in sorted(AUTH_TABLES)]
+                args+=['--exclude-table-data='+schema+'.'+t for t in sorted(excluded)]
                 run('pg_dump',args,info,stdout=stream);stream.flush();os.fsync(stream.fileno())
             data={'format':1,'schema':schema,'sha256':digest(archive),'source_fingerprint':fingerprint(info),
                   'created_at':datetime.now(timezone.utc).isoformat(),'tables':expected,'auth_data_excluded':True}
@@ -121,6 +124,8 @@ def restore(url,archive,*,confirm_empty=False):
     tables=data.get('tables')
     if not isinstance(tables,dict) or not {'users','projects','messages',*AUTH_TABLES}.issubset(tables) or any(not isinstance(k,str) or not re.fullmatch(r'[a-z_][a-z0-9_]{0,62}',k) or type(v) is not int or v<0 for k,v in tables.items()):
         raise BackupError('Volumes de référence invalides.')
+    if any(tables.get(name,0) for name in AUTH_TABLES | SESSION_DEPENDENTS):
+        raise BackupError('Archive avec données de session. Refaire la sauvegarde depuis la source.')
     with archive.open('rb') as stream:
         if stream.read(5)!=b'PGDMP':raise BackupError('Archive PostgreSQL custom requise.')
     schema=schema_name(data.get('schema',''))
