@@ -2317,9 +2317,9 @@ test('beta feedback preserves form contents after a server error',async()=>{
 
 test('UX release: clearly labelled 2026-12-15 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
- assert.match(html,/Recherche de chantiers · 17 décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-requester-20261221'));
- assert.ok(html.includes('/assets/style.css?v=ucp-pages-20261217'));
+ assert.match(html,/Accès au clavier · 21 décembre 2026/);
+ assert.ok(html.includes('/assets/app.js?v=ucp-keyboard-20261221'));
+ assert.ok(html.includes('/assets/style.css?v=ucp-keyboard-20261221'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
  }
@@ -3793,5 +3793,28 @@ test('Requester home retrieves the latest draft only on explicit resume',async()
   assert.equal(d.querySelector('.wizard [name=title]').value,fresh.title);
   assert.equal(x.calls.filter(c=>c.url==='/api/v4/drafts/41').length,1);
   assert.ok(x.calls.every(c=>c.method==='GET'));
+ }finally{x.close()}
+});
+
+test('skip navigation preserves the current draft and closes the mobile menu without dispatching a route',async()=>{
+ const x=await boot();
+ try{
+  const {w,calls}=x,d=w.document;
+  w.startWizard();
+  input(w,'.wizard [name=title]','Cuisine en cours');
+  const hash=w.location.hash,n=calls.length;
+  const toggle=d.querySelector('#navigation-toggle');
+  toggle.click();
+  const skip=d.querySelector('.skip');
+  skip.focus();skip.click();await tick();
+  assert.equal(w.location.hash,hash);
+  assert.equal(calls.length,n);
+  assert.equal(d.querySelector('.wizard [name=title]').value,'Cuisine en cours');
+  assert.equal(toggle.getAttribute('aria-expanded'),'false');
+  assert.equal(d.activeElement,d.querySelector('#view h2')||d.querySelector('#view h3')||d.querySelector('#main'));
+  toggle.click();d.querySelector('#tabs button').focus();
+  assert.equal(toggle.getAttribute('aria-expanded'),'true');
+  skip.focus();
+  assert.equal(toggle.getAttribute('aria-expanded'),'false');
  }finally{x.close()}
 });

@@ -1,0 +1,48 @@
+name: UCP R23 et R27
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - application/qa/recipe.py
+      - application/qa/keyboard.py
+      - .github/workflows/ucp-recipe.yml
+permissions:
+  contents: read
+jobs:
+  recette:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: recipe
+          POSTGRES_DB: ucp_recipe
+          POSTGRES_PASSWORD: recipe-${{ github.run_id }}-${{ github.run_attempt }}
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U recipe -d ucp_recipe"
+          --health-interval 5s --health-timeout 4s --health-retries 10
+    defaults:
+      run:
+        working-directory: application
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r backend/requirements.txt playwright
+      - run: python -m playwright install --with-deps chromium
+      - name: PostgreSQL et navigation clavier
+        env:
+          UCP_RECIPE_PASSWORD: recipe-${{ github.run_id }}-${{ github.run_attempt }}
+        run: python -u qa/recipe.py --postgres --browser
+      - name: Raccourci clavier et brouillon
+        if: always() && !cancelled()
+        run: |
+          npm ci --prefix qa --ignore-scripts
+          node --test --test-name-pattern='skip navigation preserves' qa/frontend.test.cjs

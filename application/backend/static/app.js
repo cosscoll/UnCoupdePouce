@@ -3989,6 +3989,18 @@ $('#signal-shortcut').addEventListener('click',()=>go('notifications',{showUnrea
 $('#logout').addEventListener('click',async()=>{const r=await action(()=>api('/logout',{method:'POST'}));if(r)await clearAccountSession()});
 $('#beta-start').addEventListener('click',openBetaGuide);
 $('#beta-help').addEventListener('click',openBetaGuide);
+// Keep the fragment reserved for routing, including while editing a draft.
+$('.skip').addEventListener('click',event=>{
+ if(event.ctrlKey||event.metaKey||event.altKey||event.shiftKey)return;
+ event.preventDefault();
+ if(!appState.user){$('#main').focus();return}
+ setNavigationOpen(false);
+ focusPageHeading();
+});
+$('.sidebar').addEventListener('focusout',event=>{
+ const next=event.relatedTarget;
+ if(next instanceof Element&&!event.currentTarget.contains(next))setNavigationOpen(false);
+});
 $('#navigation-toggle').addEventListener('click',()=>setNavigationOpen($('#navigation-toggle').getAttribute('aria-expanded')!=='true'));
 document.addEventListener('pointerdown',event=>{
  const toggle=$('#navigation-toggle'),sidebar=$('.sidebar');
