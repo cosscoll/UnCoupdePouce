@@ -141,6 +141,8 @@ function ask(title,desc,fn,success,onSuccess){
    try{return await fn()}
    catch(err){
     if(!err.stale&&dialogToken===dialogEpoch&&body.isConnected&&$('#dialog').open){
+     // A decision dialog may already explain the recovery action. Do not mask it.
+     if($('#dialog-content').querySelector('[data-decision-error]:not([hidden])'))throw err;
      let notice=body.querySelector('.action-feedback');
      if(!notice){notice=el('p',{class:'action-feedback hint',role:'alert'});body.append(notice)}
      notice.textContent=err.message;
@@ -866,7 +868,11 @@ async function renderProjects(n,{returnProjectId}={}){
    if(page&&snapshot){params.set('page',page);params.set('snapshot_id',snapshot)}
    return '/projects'+(params.size?'?'+params.toString():'');
   }
-  const initial=await api(req?'/projects':route(previous?.values||{},resume?.page,resume?.snapshot_id),requestOptions),items=initial.items;
+  const restored=previous?.values||{};
+  const defaultsOnly=Object.entries(restored).every(([key,value])=>
+   key==='sort' ? !value||value==='newest' : value===''||value==null);
+  const initialPath=req||(!resume&&defaultsOnly)?'/projects':route(restored,resume?.page,resume?.snapshot_id);
+  const initial=await api(initialPath,requestOptions),items=initial.items;
   if(req){
    const ds=(await api('/v4/drafts')).items;
    const summary=el('section',{class:'project-status-overview',role:'region','aria-label':'Résumé de mes projets'});
@@ -1560,7 +1566,7 @@ function renderCandidateCards(box,apps,projectId,suspended,canOpenExchange,proje
   function confirmDecision(a,decision,back){
    const accept=decision==='accept';
    if(a.status!=='pending'||suspended||(accept&&!selectable(a)))return;
-   const failure=el('p',{class:'status-note',role:'alert',hidden:true});
+   const failure=el('p',{class:'status-note',role:'alert','data-decision-error':'',hidden:true});
    const review=()=>projectDetail({id:projectId},{reviewPending:true});
    const reload=button('Actualiser les candidatures',()=>{
     if(acting)return;

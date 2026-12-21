@@ -6,6 +6,7 @@ on:
     paths:
       - application/qa/recipe.py
       - application/qa/keyboard.py
+      - application/qa/frontend.test.cjs
       - .github/workflows/ucp-recipe.yml
 permissions:
   contents: read
