@@ -1,5 +1,15 @@
 # UCP · Journal des modifications
 
+## 21 décembre 2026 — R23, R27 et R29 · Navigation et restauration
+
+[Version 01ff0b5](https://github.com/cosscoll/UnCoupdePouce/commit/01ff0b53da15c6444aecb108201db9506ef53bac) · [Suite générale](https://github.com/cosscoll/UnCoupdePouce/actions/runs/50818791964) · [Recette PostgreSQL et Chromium](https://github.com/cosscoll/UnCoupdePouce/actions/runs/50817690046)
+
+- Le lien « Aller au contenu » conserve la rubrique et la saisie. Fermeture du menu à la sortie du focus. Retour à la recherche stabilisé et suppression de l’alerte redondante lors d’une vérification de décision.
+- Restauration SQLite avec suppression en cascade des données de session. Les nouvelles archives PostgreSQL excluent également les appareils et historiques liés aux sessions. Une ancienne archive avec ces données nécessite une nouvelle sauvegarde de la source.
+- 458 tests Python et 292 tests Node réussis sur la révision finale. Contrôles de restauration sur bases temporaires et vérification de la confidentialité des alertes.
+- 18 parcours Chromium réussis sur les deux profils. Essai PostgreSQL 16 sur 1 000 projets, 600 candidatures et 2 045 messages. Sur 60 requêtes de résumé, médiane de 79,7 ms et 95e percentile de 161,4 ms. Les résultats concernent le serveur isolé.
+- Déploiement Vercel confirmé. Accès privé HTTP 401 hors connexion. Restent les appareils réels, le zoom natif à 200 %, les mesures réseau et la répétition de restauration sur cible dédiée. Cahier des charges V10, chapitres 17.10 et 17.11.
+
 ## 21 décembre 2026 — R27 · Projets et brouillons du particulier
 
 [Version 7e731b3](https://github.com/cosscoll/UnCoupdePouce/commit/7e731b3ae75c0ec51538d4e7b4b5ba0e273091b8) · [Préproduction](https://ucp-preproduction.vercel.app)
