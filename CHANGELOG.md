@@ -1,5 +1,14 @@
 # UCP · Journal des modifications
 
+## 21 décembre 2026 — R27 · Projets et brouillons du particulier
+
+[Version 7e731b3](https://github.com/cosscoll/UnCoupdePouce/commit/7e731b3ae75c0ec51538d4e7b4b5ba0e273091b8) · [Préproduction](https://ucp-preproduction.vercel.app)
+
+- Aperçu des trois projets en cours et des trois brouillons les plus récents. Les compteurs et les actions prioritaires incluent les dossiers plus anciens. Examen direct des candidatures en attente depuis les projets affichés.
+- Relecture du brouillon à l’ouverture depuis l’accueil avec contrôle du propriétaire et du statut. La liste complète charge les références des photos en une requête groupée.
+- Mesure locale SQLite avant compression sur données fictives. Pour 1 000 projets, 649 844 octets pour la liste et 829 pour le résumé. Pour 30 brouillons, 44 624 et 103 octets respectivement.
+- 199 tests serveur réussis. Parcours simulés sous Node. Déploiement confirmé par Vercel, HTTP 401 hors connexion. R27 reste ouvert pour PostgreSQL et les essais authentifiés sur appareil. Chapitre 17.9 enregistré.
+
 ## 21 décembre 2026 — R27 · Accueil et accès direct aux échanges
 
 [Version fe9e93e](https://github.com/cosscoll/UnCoupdePouce/commit/fe9e93e50caafdfe2f1ee4031b2902ddfa105471) · [Préproduction](https://ucp-preproduction.vercel.app)
