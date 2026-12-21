@@ -2318,7 +2318,7 @@ test('beta feedback preserves form contents after a server error',async()=>{
 test('UX release: clearly labelled 2026-12-15 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
  assert.match(html,/Recherche de chantiers · 17 décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-home-20261221'));
+ assert.ok(html.includes('/assets/app.js?v=ucp-requester-20261221'));
  assert.ok(html.includes('/assets/style.css?v=ucp-pages-20261217'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
@@ -3776,4 +3776,22 @@ test('Home uses complete counts, previews three threads and leaves history priva
    assert.equal(x.calls.filter(c=>c.url==='/api/conversations').at(-1).headers['X-UCP-Inbox'],undefined);
   }finally{x.close()}
  }
+});
+
+test('Requester home retrieves the latest draft only on explicit resume',async()=>{
+ const fresh={id:41,title:'Titre actualisé',description:'Nouvelle cuisine',town:'Toulouse',version:4,trades:['plomberie'],photos:[],timing:'month'};
+ const x=await boot({'/api/v4/drafts':{total:18,items:[{id:41,title:'Titre initial'}]},
+  '/api/v4/drafts/41':fresh,'/api/projects':{active_count:35,items:[]},
+  '/api/conversations':{items:[]},'/api/notifications?unread_only=true':{unread:0,items:[]}},null,'http://localhost:8765/particulier');
+ try{
+  const d=x.w.document;
+  assert.equal(x.calls.find(c=>c.url==='/api/v4/drafts').headers['X-UCP-Drafts'],'home');
+  assert.equal(x.calls.find(c=>c.url==='/api/projects').headers['X-UCP-Projects'],'requester-home');
+  assert.equal(x.calls.filter(c=>c.url==='/api/v4/drafts/41').length,0);
+  assert.deepEqual([...d.querySelectorAll('.requester-overview .overview-count')].slice(0,2).map(n=>n.textContent),['35','18']);
+  d.querySelector('.home-priority .primary').click();await tick();
+  assert.equal(d.querySelector('.wizard [name=title]').value,fresh.title);
+  assert.equal(x.calls.filter(c=>c.url==='/api/v4/drafts/41').length,1);
+  assert.ok(x.calls.every(c=>c.method==='GET'));
+ }finally{x.close()}
 });

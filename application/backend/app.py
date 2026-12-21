@@ -1266,14 +1266,7 @@ def project_profile_matches(project, profile, members):
     return matches
 
 
-def discover_projects(c,user,*,only_applied=False,after_id=0):
-    """Authorized project discovery, reused by lists and private favorites."""
-    from project_search import decorate
-    columns='''p.id,p.title,p.description,p.trade,p.town,p.status,p.trades_json,p.hidden,p.created_at,p.budget_min,p.budget_max,p.applications_paused,p.intake_version,p.cancelled,p.suspended,
-    (SELECT payload FROM drafts WHERE project_id=p.id ORDER BY id LIMIT 1) AS draft_payload'''
-    discovery='not_applicable'
-    if user['role']=='requester':
-        columns += """, CASE WHEN p.status='open' AND p.hidden=0 AND p.suspended=0 THEN
+_REQUESTER_COUNTS = """, CASE WHEN p.status='open' AND p.hidden=0 AND p.suspended=0 THEN
             (SELECT COUNT(*) FROM applications a WHERE a.project_id=p.id AND a.status='pending')
             ELSE 0 END AS pending_review_count,
             CASE WHEN p.status='open' AND p.hidden=0 AND p.suspended=0 THEN
@@ -1289,6 +1282,46 @@ def discover_projects(c,user,*,only_applied=False,after_id=0):
                      WHEN p.hidden=0 AND EXISTS (SELECT 1 FROM applications a WHERE a.project_id=p.id AND a.status='accepted') THEN 'available'
                 END
             END AS feedback_state"""
+
+
+def requester_home_projects(c, uid):
+    """Keep the exact actions for older projects without transferring descriptions."""
+    query = 'SELECT p.id,p.title,p.town,p.status,p.suspended,p.hidden,p.applications_paused' + _REQUESTER_COUNTS
+    rows = c.execute(query + ' FROM projects p WHERE p.requester_id=? ORDER BY p.id DESC', (uid,))
+    counts = dict(active_count=0, waiting_count=0, pending_total=0, unreviewed_total=0, feedback_count=0)
+    cards = []
+    waiting = feedback = opened = None
+    selected = False
+    for row in rows:
+        if row['status'] != 'closed':
+            counts['active_count'] += 1
+            if len(cards) < 3:
+                cards.append(dict(row))
+        if row['status'] == 'selected':
+            selected = True
+        if opened is None and row['status'] == 'open' and not row['suspended'] and not row['hidden']:
+            opened = row['id']
+        if row['pending_review_count']:
+            counts['waiting_count'] += 1
+            counts['pending_total'] += row['pending_review_count']
+            counts['unreviewed_total'] += row['unreviewed_count']
+            waiting = dict(id=row['id'], title=row['title'])
+        if row['feedback_state'] == 'available':
+            counts['feedback_count'] += 1
+            feedback = dict(id=row['id'], title=row['title'])
+    return dict(counts, items=cards, has_selected=selected, open_id=opened,
+                only_waiting=waiting if counts['waiting_count']==1 else None,
+                only_feedback=feedback if counts['feedback_count']==1 else None)
+
+
+def discover_projects(c,user,*,only_applied=False,after_id=0):
+    """Authorized project discovery, reused by lists and private favorites."""
+    from project_search import decorate
+    columns='''p.id,p.title,p.description,p.trade,p.town,p.status,p.trades_json,p.hidden,p.created_at,p.budget_min,p.budget_max,p.applications_paused,p.intake_version,p.cancelled,p.suspended,
+    (SELECT payload FROM drafts WHERE project_id=p.id ORDER BY id LIMIT 1) AS draft_payload'''
+    discovery='not_applicable'
+    if user['role']=='requester':
+        columns += _REQUESTER_COUNTS
         rs=[decorate(r) for r in c.execute('SELECT '+columns+' FROM projects p WHERE p.requester_id=? ORDER BY p.id DESC',(user['id'],))]
     elif user['role']=='professional':
         p=c.execute('SELECT * FROM profiles WHERE user_id=?',(user['id'],)).fetchone()
@@ -1320,7 +1353,7 @@ def discover_projects(c,user,*,only_applied=False,after_id=0):
 
 @app.get('/api/projects')
 def projects(user=Depends(get_user),
-             mode:Annotated[Literal['page','home']|None,Header(alias='X-UCP-Projects')]=None,
+             mode:Annotated[Literal['page','home','requester-home']|None,Header(alias='X-UCP-Projects')]=None,
              page:Annotated[int,Query(ge=1,le=1000000)]=1,
              snapshot_id:Annotated[int|None,Query(ge=1,le=9223372036854775807)]=None,
              q:Annotated[str,Query(max_length=120)]='',
@@ -1337,6 +1370,12 @@ def projects(user=Depends(get_user),
     if budget_from is not None and budget_to is not None and budget_from>budget_to:error(422,'Le budget minimum ne peut pas dépasser le maximum')
     from project_search import filter_projects
     with authenticated_db(user,write=False) as c:
+        if mode=='requester-home':
+            if user['role']!='requester':error(422,'Vue réservée aux particuliers.')
+            if page!=1 or sort!='newest' or any((q,trade,town,category)) or any(x is not None for x in
+                    (snapshot_id,timing,status,application_scope,published_within,radius_km,budget_from,budget_to)):
+                error(422,'Les filtres sont réservés à la liste des projets.')
+            return requester_home_projects(c,user['id'])
         if mode and user['role']!='professional':error(422,'Vue réservée aux professionnels.')
         if mode!='page' and (page!=1 or snapshot_id is not None):error(422,'Pagination inactive.')
         if page>1 and snapshot_id is None:error(422,'Actualisez la recherche avant de changer de page.')

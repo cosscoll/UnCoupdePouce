@@ -1,6 +1,6 @@
 """Additive v4 features for the isolated UCP laboratory. No external services."""
 import base64, binascii, hashlib, io, json, re, secrets, sqlite3, time, unicodedata
-from typing import Annotated
+from typing import Annotated, Literal
 from starlette.concurrency import run_in_threadpool
 from fastapi import Request, Depends, Response, Query, Header
 from pydantic import SecretStr, BaseModel, Field, field_validator
@@ -82,8 +82,8 @@ def install(m):
         row=c.execute('SELECT * FROM drafts WHERE id=? AND owner_id=?',(id,user['id'])).fetchone()
         if not row:error(404,'Brouillon introuvable')
         return row
-    def draft_json(c,row):
-        return dict(id=row['id'],**json.loads(row['payload']),version=row['version'],project_id=row['project_id'],photos=[x[0] for x in c.execute('SELECT id FROM photos WHERE draft_id=?',(row['id'],))])
+    def draft_json(c,row,photos=None):
+        return dict(id=row['id'],**json.loads(row['payload']),version=row['version'],project_id=row['project_id'],photos=photos if photos is not None else [x[0] for x in c.execute('SELECT id FROM photos WHERE draft_id=? ORDER BY id',(row['id'],))])
     def validate_draft(c,body,publishing=False):
         if 'inconnu' in body.trades and len(body.trades)>1:error(422,'Choisissez des métiers précis ou « Je ne sais pas », pas les deux')
         for t in body.trades:
@@ -119,8 +119,29 @@ def install(m):
         return {'items':[r for r in rows if r['active']]}
 
     @app.get('/api/v4/drafts')
-    def drafts(user=Depends(m.require('requester'))):
-        with m.authenticated_db(user,write=False) as c:return {'items':[draft_json(c,r) for r in c.execute('SELECT * FROM drafts WHERE owner_id=? AND project_id IS NULL ORDER BY updated_at DESC',(user['id'],))]}
+    def drafts(user=Depends(m.require('requester')),
+               summary:Annotated[Literal['home']|None,Header(alias='X-UCP-Drafts')]=None):
+        with m.authenticated_db(user,write=False) as c:
+            scope=' FROM drafts WHERE owner_id=? AND project_id IS NULL ORDER BY updated_at DESC,id DESC'
+            if summary:
+                rows=c.execute('SELECT id,payload,COUNT(*) OVER () AS total'+scope+' LIMIT 3',(user['id'],)).fetchall()
+                return {'total':rows[0]['total'] if rows else 0,
+                        'items':[dict(id=r['id'],title=json.loads(r['payload']).get('title','')) for r in rows]}
+            rows=c.execute('SELECT *'+scope,(user['id'],)).fetchall()
+            by_id={row['id']:[] for row in rows}
+            if rows:
+                for photo in c.execute("""SELECT f.id,f.draft_id FROM photos f JOIN drafts d ON d.id=f.draft_id
+                    WHERE d.owner_id=? AND d.project_id IS NULL ORDER BY f.id""",(user['id'],)):
+                    by_id[photo['draft_id']].append(photo['id'])
+            return {'items':[draft_json(c,r,by_id[r['id']]) for r in rows]}
+
+    @app.get('/api/v4/drafts/{id}')
+    def resume_draft(id:int,user=Depends(m.require('requester'))):
+        if not 0<id<=9223372036854775807:error(404,'Brouillon introuvable')
+        with m.authenticated_db(user,write=False) as c:
+            row=owned_draft(c,id,user)
+            if row['project_id'] is not None:error(409,'Ce brouillon a déjà été publié. Actualisez vos projets.')
+            return draft_json(c,row)
 
     @app.post('/api/v4/drafts',status_code=201)
     def create_draft(body:Draft,user=Depends(m.require('requester')),

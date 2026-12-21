@@ -22,6 +22,7 @@ function staleResponse(){return Object.assign(Error('Réponse ignorée : le comp
 async function api(path,o={}){
  const actor=appState.user,session=appState.csrf,method=o.method||'GET';
  const headers={Accept:'application/json'};
+ if(o.draftHome)headers['X-UCP-Drafts']='home';
  if(o.inboxHome)headers['X-UCP-Inbox']='home';
  if(o.projectMode)headers['X-UCP-Projects']=o.projectMode;
  if(method!=='GET')headers['x-ucp-csrf']=session||'';
@@ -490,25 +491,42 @@ async function renderRequesterHome(n){
  const details=el('details',{class:'home-overview'},el('summary',{text:'Voir toute mon activité'}),grid);
  n.append(priority,details);
  const received={};
+ async function resumeDraft(d){
+  // Legacy responses contain the full draft. Previews only carry its title and ID.
+  if(acting||currentDraft)return;
+  const actor=appState.user;
+  let removed=false;
+  const current=received.drafts?.total==null?d:await action(async()=>{
+   try{return await api('/v4/drafts/'+d.id)}
+   catch(e){removed=e.status===404||e.status===409;throw e}
+  });
+  if(epoch!==renderEpoch||actor!==appState.user||currentDraft)return;
+  if(removed){await render();return}
+  if(!current||current.id!==d.id)return;
+  appState.view='projects';menu();startWizard(current);
+ }
  function paintPriority(){
   if(epoch!==renderEpoch)return;
   const drafts=received.drafts?.items||[],projects=received.projects?.items||[],conversations=received.conversations?.items||[];
-  const selected=projects.find(p=>p.status==='selected'),open=projects.find(p=>p.status==='open'&&!p.suspended&&!p.hidden);
+  const summary=received.projects;
+  const selected=summary?.has_selected??projects.find(p=>p.status==='selected'),open=summary?.open_id?{id:summary.open_id}:projects.find(p=>p.status==='open'&&!p.suspended&&!p.hidden);
   let title,description,cta,run;
   const feedbackDue=projects.filter(p=>p.feedback_state==='available');
   const waiting=projects.filter(p=>p.pending_review_count>0);
+  const waitingCount=summary?.waiting_count??waiting.length,singleWaiting=summary?.only_waiting??waiting[0];
+  const feedbackCount=summary?.feedback_count??feedbackDue.length,singleFeedback=summary?.only_feedback??feedbackDue[0];
   const message=latestNotifiedConversation(received.notifications?.items,conversations);
-  if(waiting.length){
-   const total=waiting.reduce((sum,p)=>sum+p.pending_review_count,0);
+  if(waitingCount){
+   const total=summary?.pending_total??waiting.reduce((sum,p)=>sum+p.pending_review_count,0);
    title=total===1?'Une candidature à examiner':total+' candidatures à examiner';
-   description=waiting.length===1?'Projet « '+waiting[0].title+' ».':waiting.length+' de vos projets ont reçu des candidatures en attente de décision.';
+   description=waitingCount===1?'Projet « '+singleWaiting.title+' ».':waitingCount+' de vos projets ont reçu des candidatures en attente de décision.';
    if(waiting.every(p=>Number.isInteger(p.unreviewed_count))){
-    const unread=waiting.reduce((sum,p)=>sum+p.unreviewed_count,0);
+    const unread=summary?.unreviewed_total??waiting.reduce((sum,p)=>sum+p.unreviewed_count,0);
     title=total===1?'Une candidature en attente de décision':total+' candidatures en attente de décision';
     description+=' '+(total-unread)+' examen(s) confirmé(s) sur '+total+'.';
    }
-   cta=waiting.length===1?'Examiner les candidatures':'Voir les projets concernés';
-   run=waiting.length===1?()=>projectDetail(waiting[0],{reviewPending:true}):()=>{
+   cta=waitingCount===1?'Examiner les candidatures':'Voir les projets concernés';
+   run=waitingCount===1?()=>projectDetail(singleWaiting,{reviewPending:true}):()=>{
     appState.projectFilters={owner:appState.user.id,values:{status:'awaiting_review'}};
     go('projects');
    };
@@ -523,7 +541,7 @@ async function renderRequesterHome(n){
   }else if(drafts.length){
    title='Une annonce à terminer';
    description='Votre brouillon est enregistré. Reprenez-le pour publier vos travaux.';
-   cta='Reprendre mon brouillon';run=()=>{appState.view='projects';menu();startWizard(drafts[0])};
+   cta='Reprendre mon brouillon';run=()=>resumeDraft(drafts[0]);
   }else if(open){
    title='Votre annonce est publiée';
    description='Consultez les candidatures et choisissez la suite à donner à votre projet.';
@@ -532,11 +550,11 @@ async function renderRequesterHome(n){
    title='Une conversation à retrouver';
    description='Vos échanges avec les professionnels sont disponibles.';
    cta='Lire mes messages';run=()=>go('conversations');
-  }else if(feedbackDue.length){
+  }else if(feedbackCount){
    title='Comment s’est passée la mise en relation ?';
-   description=feedbackDue.length===1?'Vous pouvez laisser un retour privé sur « '+feedbackDue[0].title+' ».':'Vous pouvez donner votre retour sur '+feedbackDue.length+' projets terminés.';
-   cta=feedbackDue.length===1?'Donner mon retour privé':'Voir les projets à évaluer';
-   run=feedbackDue.length===1?()=>projectDetail(feedbackDue[0],{focusFeedback:true}):()=>{
+   description=feedbackCount===1?'Vous pouvez laisser un retour privé sur « '+singleFeedback.title+' ».':'Vous pouvez donner votre retour sur '+feedbackCount+' projets terminés.';
+   cta=feedbackCount===1?'Donner mon retour privé':'Voir les projets à évaluer';
+   run=feedbackCount===1?()=>projectDetail(singleFeedback,{focusFeedback:true}):()=>{
     appState.projectFilters={owner:appState.user.id,values:{status:'feedback_available'}};
     go('projects');
    };
@@ -551,13 +569,20 @@ async function renderRequesterHome(n){
  }
  const sections=[
   {title:'Mes projets en cours',path:'/projects',view:'projects',cta:'Gérer mes projets',draw(data,node){
-   const active=data.items.filter(p=>p.status!=='closed');node.append(el('strong',{class:'overview-count',text:active.length}),el('p',{class:'hint',text:'Projets publiés, sélectionnés ou suspendus.'}));
-   for(const p of active.slice(0,3))node.append(el('div',{class:'item'},el('h4',{text:p.title}),projectBadge(p),intakeBadge(p),el('p',{class:'small muted',text:p.town}),button('Suivre ce projet',()=>projectDetail(p))));
+   const active=data.items.filter(p=>p.status!=='closed');node.append(el('strong',{class:'overview-count',text:data.active_count??active.length}),el('p',{class:'hint',text:'Projets publiés, sélectionnés ou suspendus.'}));
+   for(const p of active.slice(0,3)){
+    const count=p.pending_review_count||0;
+    const review=count?el('p',{class:'status-note',text:count+(count===1?' candidature en attente':' candidatures en attente')+
+     (p.unreviewed_count?' · '+p.unreviewed_count+' sans examen confirmé':'')}):null;
+    const control=count?button('Examiner les candidatures',()=>projectDetail(p,{reviewPending:true})):button('Suivre ce projet',()=>projectDetail(p));
+    control.setAttribute('aria-label',control.textContent+' · '+p.title);
+    node.append(el('div',{class:'item'},el('h4',{text:p.title}),projectBadge(p),intakeBadge(p),el('p',{class:'small muted',text:p.town}),review,control));
+   }
    if(!active.length)node.append(el('p',{text:'Votre prochain projet commence par une description de vos travaux.'}));
   }},
   {title:'Mes brouillons',path:'/v4/drafts',view:'projects',cta:'Voir mes brouillons',draw(data,node){
-   node.append(el('strong',{class:'overview-count',text:data.items.length}),el('p',{class:'hint',text:'Demandes enregistrées, pas encore publiées.'}));
-   for(const d of data.items.slice(0,3))node.append(el('div',{class:'item'},el('h4',{text:d.title||'Nouveau projet'}),button('Reprendre ce brouillon',()=>{appState.view='projects';menu();startWizard(d)})));
+   node.append(el('strong',{class:'overview-count',text:data.total??data.items.length}),el('p',{class:'hint',text:'Demandes enregistrées, pas encore publiées.'}));
+   for(const d of data.items.slice(0,3))node.append(el('div',{class:'item'},el('h4',{text:d.title||'Nouveau projet'}),button('Reprendre ce brouillon',()=>resumeDraft(d))));
    if(!data.items.length)node.append(el('p',{text:'Vous pouvez enregistrer une demande et la reprendre plus tard.'}));
   }},
   {title:'Mes échanges',path:'/conversations',view:'conversations',cta:'Voir mes échanges',draw(data,node){
@@ -571,7 +596,9 @@ async function renderRequesterHome(n){
  ];
  await Promise.all(sections.map(async section=>{
   const box=panel(section.title),content=el('div');box.append(content,button(section.cta,()=>go(section.view),'link'));grid.append(box);
-  try{const data=await api(section.path,{inboxHome:section.path==='/conversations'});if(epoch!==renderEpoch)return;received[section.view==='projects'&&section.path==='/v4/drafts'?'drafts':section.view]=data;section.draw(data,content)}
+  const options=section.path==='/projects'?{projectMode:'requester-home'}:
+   section.path==='/v4/drafts'?{draftHome:true}:{inboxHome:section.path==='/conversations'};
+  try{const data=await api(section.path,options);if(epoch!==renderEpoch)return;received[section.view==='projects'&&section.path==='/v4/drafts'?'drafts':section.view]=data;section.draw(data,content)}
   catch(e){if(epoch===renderEpoch&&!e.stale)content.append(el('p',{class:'hint',text:'Cette rubrique est momentanément indisponible.'}),button('Réessayer',render,'link'))}
  }));
  paintPriority();
