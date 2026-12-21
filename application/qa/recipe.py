@@ -45,7 +45,7 @@ def fixture(app, base):
             aid = c.execute("""INSERT INTO applications(project_id,professional_id,status,created_at)
                 VALUES(?,?,?,?)""",(project,pid,state,stamp)).lastrowid
             if state == 'accepted':
-                for j in range(10):
+                for j in range(55 if i==996 else 10):
                     c.execute('INSERT INTO messages(application_id,sender_id,body,created_at) VALUES(?,?,?,?)',
                               (aid,pid if j%2 else rid,'Message de recette '+str(j),stamp))
                 last = aid
@@ -83,7 +83,22 @@ def exercise(base, tokens, aid):
             if name=='Autre':
                 assert response.status_code in (403,404) and 'Message de recette' not in response.text
             else:
-                assert len(response.raise_for_status().json()['items'])==4
+                page=response.raise_for_status().json()
+                assert len(page['items'])==4
+                ids=[item['id'] for item in page['items']]
+                while page['next_before_id']:
+                    page=client.get(f'/api/conversations/{aid}/messages',
+                        params={'limit':20,'before_id':page['next_before_id']},
+                        headers={'Cookie':'ucp_lab_sid='+tokens[name]}).raise_for_status().json()
+                    older=[item['id'] for item in page['items']]
+                    assert older and older[-1]<ids[0]
+                    ids=older+ids
+                assert len(ids)==len(set(ids))==55 and ids==sorted(ids)
+        headers={'Cookie':'ucp_lab_sid='+tokens['Atelier'],'X-UCP-Projects':'page'}
+        first=client.get('/api/projects',headers=headers).raise_for_status().json()
+        second=client.get('/api/projects',headers=headers,params={'page':2,
+            'snapshot_id':first['pagination']['snapshot_id']}).raise_for_status().json()
+        assert len({p['id'] for p in first['items']+second['items']})==40
     print(f'R27 60 requests, 4 workers, median={statistics.median(timings):.1f} ms p95={timings[56]:.1f} ms')
 
 
