@@ -2318,8 +2318,8 @@ test('beta feedback preserves form contents after a server error',async()=>{
 test('UX release: clearly labelled 2026-12-15 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
  assert.match(html,/Accès au clavier · 21 décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-review-20261221'));
- assert.ok(html.includes('/assets/style.css?v=ucp-keyboard-20261221'));
+ assert.ok(html.includes('/assets/app.js?v=ucp-chat-nav-20261221'));
+ assert.ok(html.includes('/assets/style.css?v=ucp-chat-nav-20261221'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
  }
@@ -3816,5 +3816,28 @@ test('skip navigation preserves the current draft and closes the mobile menu wit
   assert.equal(toggle.getAttribute('aria-expanded'),'true');
   skip.focus();
   assert.equal(toggle.getAttribute('aria-expanded'),'false');
+ }finally{x.close()}
+});
+
+test('conversation shortcuts restore focus without reloading or sending the draft',async()=>{
+ const x=await boot({'/api/conversations':{items:[{application_id:7,title:'Cuisine',peer:'Camille',subscription_active:1}]},
+  '/api/conversations/7/messages?limit=40':{items:[]}},null,'http://localhost:8765/particulier#conversations');
+ try{
+  const w=x.w,d=w.document,choice=d.querySelector('.conversation-choice');
+  choice.click();await tick();
+  const calls=x.calls.length,field=d.querySelector('.chat-compose textarea');
+  savedButton(w,'Écrire un message','.thread-shortcuts').click();
+  assert.equal(d.activeElement,field);
+  input(w,'.chat-compose textarea','Mon texte en cours');
+  savedButton(w,'Retour aux échanges','.chat-help-actions').click();
+  assert.equal(d.activeElement,choice);
+  choice.click();
+  assert.equal(d.activeElement,d.querySelector('.chat h3'));
+  assert.equal(d.querySelector('.chat-compose textarea'),field);
+  input(w,'.conversation-search-label input','Autre projet');
+  savedButton(w,'Retour aux échanges','.thread-shortcuts').click();
+  assert.equal(d.activeElement,d.querySelector('.conversation-search-label input'));
+  assert.equal(field.value,'Mon texte en cours');
+  assert.equal(x.calls.length,calls);
  }finally{x.close()}
 });

@@ -783,3 +783,10 @@ body[data-space=professional] .home-priority .eyebrow{color:#a04608}
 @media(max-width:960px){
  .workspace :is(button,input,textarea,select,summary,a,[tabindex]){scroll-margin-block-start:5.5rem}
 }
+
+.thread-shortcuts{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:12px 0}
+.thread-shortcuts button,.chat-help-actions button{min-height:44px;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.chat :is(h3,.small),.conversation-choice{overflow-wrap:anywhere}
+@media(max-width:480px){
+ .thread-shortcuts button{flex:1 1 100%;width:100%}
+}

@@ -136,8 +136,9 @@ def main():
             tokens,aid=fixture(app,base)
             exercise(base,tokens,aid)
             if args.browser:
-                from keyboard import check
+                from keyboard import check, check_native_zoom
                 check(base,tokens)
+                check_native_zoom(base,tokens)
         finally:
             server.should_exit=True
             thread.join(10)

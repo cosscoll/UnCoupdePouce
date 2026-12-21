@@ -2133,11 +2133,18 @@ async function renderConversations(n,{conversationId,returnApplicationId,applica
  n.append(el('div',{class:'messages'},sidebar,chat));
  let selected=null;
  const buttons=new Map(),drafts=new Map();
+ function returnToThreads(){
+  if(epoch!==renderEpoch)return;
+  // A new filter or page can hide the active thread. Preserve that choice.
+  (buttons.get(selected)||filter).focus();
+ }
  function select(a){
-  if((acting&&selected!==null)||selected===a.application_id)return;
-  selected=a.application_id;
-  for(const [id,control] of buttons)control.setAttribute('aria-pressed',String(id===selected));
-  openChat(chat,a,drafts);
+  if(acting&&selected!==null)return;
+  if(selected!==a.application_id){
+   selected=a.application_id;
+   for(const [id,control] of buttons)control.setAttribute('aria-pressed',String(id===selected));
+   openChat(chat,a,drafts,returnToThreads);
+  }
   if(chat.isConnected)chat.querySelector('h3').focus();
  }
  const pageThreads=listWindow(sidebar,'Pages des conversations',count);
@@ -2209,12 +2216,19 @@ function privatePhotoControl(message,path,moderation=false){
  return box;
 }
 
-async function openChat(n,a,drafts=new Map()){
+async function openChat(n,a,drafts=new Map(),returnToThreads=null){
   const epoch=++chatEpoch;clearInterval(chatTimer);chatTimer=null;clear(n);
   const actor=appState.user,session=appState.csrf;
   const valid=()=>epoch===chatEpoch&&actor===appState.user&&session===appState.csrf;
   n.append(el('h3',{tabindex:'-1',text:a.peer}),el('p',{class:'small muted',text:a.title}));
   if(a.linked_artisan_alias)n.append(el('p',{class:'small',text:'Profil retenu : '+a.linked_artisan_alias}));
+  const reply=button('Écrire un message',()=>{
+   if(valid()&&!blocked&&!sending)textarea.focus();
+  },'secondary');
+  reply.disabled=true;
+  const shortcuts=el('div',{class:'thread-shortcuts',role:'group','aria-label':'Navigation dans l’échange'},
+   returnToThreads?button('Retour aux échanges',returnToThreads,'outline'):null,reply);
+  n.append(shortcuts);
   if(Number.isSafeInteger(a.project_id)&&a.project_id>0){
    const openBrief=async()=>{
     const content=el('div',{},el('p',{role:'status',text:'Chargement du chantier…'}));
@@ -2374,6 +2388,7 @@ async function openChat(n,a,drafts=new Map()){
   const nearBottom=()=>log.scrollHeight-log.scrollTop-log.clientHeight<48;
   log.addEventListener('scroll',()=>{if(nearBottom())jump.hidden=true});
   n.append(older,log,jump,newer,status,retry,form,el('div',{class:'chat-help-actions'},
+   returnToThreads?button('Retour aux échanges',returnToThreads,'link'):null,
    button('Signaler cette conversation',()=>report('conversation',a.application_id),'link'),
    button('Contacter l’assistance',()=>go('support'),'link')));
   const draft=drafts.get(a.application_id);
@@ -2389,6 +2404,7 @@ async function openChat(n,a,drafts=new Map()){
   function updateSend(){
    if(!valid())return;
    const text=textarea.value.trim();
+   reply.disabled=blocked||sending;
    attach.disabled=blocked||sending||reading;remove.disabled=sending;
    send.disabled=blocked||sending||reading||acting||text.length===0||textarea.value.length>2000;
    send.textContent=pending&&pending.body===text?'Réessayer l’envoi →':'Envoyer le message →';
@@ -4019,6 +4035,7 @@ $('#dialog-close').addEventListener('click',()=>$('#dialog').close());
 $('#release-notes').addEventListener('click',()=>{
  const details=el('div',{class:'release-notes-dialog'},
   el('p',{text:'Mise à jour du 21 décembre 2026 · Bêta privée'}),
+  el('p',{text:'Dans un échange, « Écrire un message » rejoint la zone de saisie. « Retour aux échanges » retrouve la liste sans effacer votre texte tant que la messagerie reste ouverte.'}),
   el('p',{text:'Au clavier, activez « Aller au contenu » pour rejoindre le titre de la rubrique en cours sans quitter votre formulaire. Échap referme le menu mobile.'}),
   el('p',{text:'Depuis votre accueil, ouvrez un échange récent dans le détail de votre activité. Les particuliers peuvent aussi retrouver la dernière version de leur brouillon et examiner les candidatures en attente.'}),
   el('p',{text:'Dans Mon profil, consultez le statut public du SIRET de test après confirmation. Les corrections demandées par l’administration figurent dans Notifications.'}),
