@@ -1,5 +1,14 @@
 # UCP · Journal des modifications
 
+## 21 décembre 2026 — R27 · Accueil et accès direct aux échanges
+
+[Version fe9e93e](https://github.com/cosscoll/UnCoupdePouce/commit/fe9e93e50caafdfe2f1ee4031b2902ddfa105471) · [Préproduction](https://ucp-preproduction.vercel.app)
+
+- Les deux accueils affichent les trois premiers échanges, leur accès direct et les motifs de suspension. Le résumé conserve les totaux et les raccourcis prioritaires. Les listes complètes gardent leur fonctionnement.
+- Mesures SQLite sur 1 000 candidatures et 10 000 messages fictifs. La réponse des candidatures passe de 336 711 à 730 octets et celle des conversations de 228 241 à 958 octets. Les totaux demandent encore un parcours des données autorisées.
+- 197 tests serveur réussis. Parcours des deux profils simulés avec Node. Essai local distinct de 60 requêtes avec quatre accès simultanés maximum, médiane 87 ms et 95e percentile 164 ms.
+- Révision confirmée sur Vercel. Script et route de santé protégés par HTTP 401. Pas de nouvelle erreur 500 pendant ces contrôles. PostgreSQL, suite jsdom et navigation authentifiée sur appareil restent à vérifier. Chapitre 17.8 enregistré.
+
 ## 18 décembre 2026 — R27 · Candidatures et messagerie
 
 [Version 0f8b1bc](https://github.com/cosscoll/UnCoupdePouce/commit/0f8b1bca057ec7c1df2a1e9baa44cb78a5bea138) · [Préproduction](https://ucp-preproduction.vercel.app)
