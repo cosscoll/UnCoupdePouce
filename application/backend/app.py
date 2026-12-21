@@ -1511,9 +1511,10 @@ _CHAT_VISIBLE = """
 
 
 @app.get('/api/my-applications')
-def my_applications(user=Depends(require('professional'))):
+def my_applications(user=Depends(require('professional')),
+                    summary:Annotated[Literal['home']|None,Header(alias='X-UCP-Inbox')]=None):
     with authenticated_db(user,write=False) as c:
-        rows=c.execute(f'''SELECT applications.id,applications.project_id,applications.linked_profile_id,applications.status,applications.created_at AS submitted_at,
+        query=f'''SELECT applications.id,applications.project_id,applications.linked_profile_id,applications.status,applications.created_at AS submitted_at,
         t.reviewed_at,projects.title,projects.trade,projects.town,projects.status AS project_status,projects.applications_paused AS project_paused,
         projects.cancelled AS project_cancelled,projects.suspended AS project_suspended,
         linked.alias AS linked_artisan_alias,
@@ -1524,7 +1525,33 @@ def my_applications(user=Depends(require('professional'))):
         FROM applications JOIN projects ON projects.id=applications.project_id
         LEFT JOIN candidate_tracking t ON t.application_id=applications.id
         {_CHAT_PARTICIPANTS}
-        WHERE applications.professional_id=? ORDER BY applications.id DESC''',(user['id'],)).fetchall()
+        WHERE applications.professional_id=?'''
+
+        if summary:
+            # One scan of authorized candidates, no timeline or discovery payload.
+            rows=c.execute(f'''WITH candidates AS ({query}), ranked AS (
+                SELECT id,title,status,project_status,project_cancelled,project_suspended,chat_access,
+                ROW_NUMBER() OVER (ORDER BY id DESC) AS position_no,
+                COUNT(*) FILTER (WHERE status='pending' AND project_status!='closed') OVER () AS pending_count,
+                COUNT(*) FILTER (WHERE status='pending' AND project_status!='closed' AND reviewed_at IS NOT NULL) OVER () AS reviewed_count,
+                COUNT(*) FILTER (WHERE status='accepted' AND project_status!='closed') OVER () AS accepted_count,
+                COUNT(*) FILTER (WHERE status='accepted' AND project_status!='closed' AND chat_access!='available') OVER () AS blocked_count,
+                MAX(id) FILTER (WHERE status='pending' AND project_status!='closed') OVER () AS pending_id,
+                MAX(id) FILTER (WHERE status='accepted' AND project_status!='closed' AND chat_access!='available') OVER () AS blocked_id
+                FROM candidates)
+                SELECT * FROM ranked WHERE position_no<=3
+                    OR (pending_count=1 AND id=pending_id) OR (blocked_count=1 AND id=blocked_id)
+                ORDER BY position_no''',(user['id'],)).fetchall()
+            counts={key:rows[0][key] if rows else 0 for key in
+                    ('pending_count','reviewed_count','accepted_count','blocked_count')}
+            items=[]
+            for row in rows:
+                item={key:row[key] for key in ('id','title','status','project_status','project_cancelled')}
+                if row['status']=='accepted' and row['project_status']!='closed':
+                    item['conversation_state']='project_suspended' if row['project_suspended'] else row['chat_access']
+                items.append(restrict_public_fields(item,{'title':'Projet'}))
+            return dict(counts,items=items)
+        rows=c.execute(query+' ORDER BY applications.id DESC',(user['id'],)).fetchall()
         # Historical notifications use a project ID for closure, an application ID otherwise.
         events={}
         for event in c.execute("""SELECT a.id,n.created_at,n.event_type FROM applications a
@@ -1628,7 +1655,8 @@ def accept(application_id:int,user=Depends(require('requester'))):
     return {'ok':True,'status':'accepted','chat_requires_active_subscription':True}
 
 @app.get('/api/conversations')
-def conversations(user=Depends(get_user)):
+def conversations(user=Depends(get_user),
+                  summary:Annotated[Literal['home']|None,Header(alias='X-UCP-Inbox')]=None):
     with authenticated_db(user,write=False) as c:
         if user['role']=='requester':
             peer,owner='applicant','projects.requester_id'
@@ -1636,9 +1664,9 @@ def conversations(user=Depends(get_user)):
             peer,owner='requester','applications.professional_id'
         else:
             return {'items':[]}
-        items=c.execute(f"""SELECT applications.id AS application_id,projects.title,{peer}.name AS peer,
+        query=f"""SELECT applications.id AS application_id,projects.title,{peer}.name AS peer,
                    profiles.subscription_active,applications.linked_profile_id,linked.is_active AS linked_active,
-                   linked.alias AS linked_artisan_alias,projects.id AS project_id,recent.created_at AS last_message_at
+                   linked.alias AS linked_artisan_alias,projects.id AS project_id,recent.created_at AS last_message_at, recent.id AS recent_id
                FROM applications JOIN projects ON applications.project_id=projects.id
                {_CHAT_PARTICIPANTS}
                LEFT JOIN messages recent ON recent.id=(
@@ -1647,11 +1675,36 @@ def conversations(user=Depends(get_user)):
                    AND (applications.linked_profile_id IS NULL OR linked.is_active=1)
                    ORDER BY m.id DESC LIMIT 1)
                WHERE {_CHAT_VISIBLE} AND {owner}=?
-               ORDER BY CASE WHEN recent.id IS NULL THEN 1 ELSE 0 END,recent.id DESC,applications.id DESC""",
-               (user['id'],)).fetchall()
-        visible=[restrict_public_fields(dict(item),{'title':'Projet','peer':'Compte participant',
+               """
+        order='CASE WHEN recent_id IS NULL THEN 1 ELSE 0 END,recent_id DESC,application_id DESC'
+        counts={}
+        if summary:
+            # Keep the first accessible unread shortcut even outside the preview.
+            items=c.execute(f"""WITH threads AS ({query}), unread AS (
+                SELECT entity_id,event_type,id FROM notifications
+                WHERE recipient_id=? AND read_at IS NULL ORDER BY id DESC LIMIT 50
+            ), eligible AS (
+                SELECT threads.*,CASE WHEN subscription_active=1 AND
+                    (linked_profile_id IS NULL OR linked_active=1) THEN 1 ELSE 0 END AS unlocked
+                FROM threads
+            ), ranked AS (
+                SELECT eligible.*,ROW_NUMBER() OVER (ORDER BY {order}) AS position_no,
+                    COUNT(*) OVER () AS total,SUM(unlocked) OVER () AS accessible_count,
+                    MAX(application_id) FILTER (WHERE unlocked=1) OVER () AS accessible_id
+                FROM eligible
+            )
+            SELECT * FROM ranked WHERE position_no<=3 OR (accessible_count=1 AND application_id=accessible_id)
+                OR application_id=(SELECT u.entity_id FROM unread u JOIN eligible e ON e.application_id=u.entity_id
+                    WHERE u.event_type='new_message' AND e.unlocked=1 ORDER BY u.id DESC LIMIT 1)
+            ORDER BY position_no""",(user['id'],user['id'])).fetchall()
+            counts={key:items[0][key] if items else 0 for key in ('total','accessible_count')}
+        else:
+            items=c.execute(f'SELECT * FROM ({query}) AS threads ORDER BY {order}',(user['id'],)).fetchall()
+        fields=('application_id','title','peer','subscription_active','linked_profile_id',
+                'linked_active','linked_artisan_alias','project_id','last_message_at')
+        visible=[restrict_public_fields({key:item[key] for key in fields},{'title':'Projet','peer':'Compte participant',
                   'linked_artisan_alias':'Profil artisan'}) for item in items]
-    return {'items':visible}
+    return dict(counts,items=visible)
 
 def check_conversation(c,aid,uid,allow_locked=False,*,allow_project_suspension=False):
     row=c.execute('''SELECT applications.status,applications.professional_id,projects.requester_id,projects.status AS project_status,projects.hidden,projects.suspended,profiles.approved,profiles.subscription_active

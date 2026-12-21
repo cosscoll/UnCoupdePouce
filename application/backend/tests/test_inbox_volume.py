@@ -74,3 +74,62 @@ def test_batch_visibility(setup):
         c.execute('UPDATE users SET suspended=1 WHERE id=?',(v['rid'],))
     assert states()[0]=='unavailable'
     assert v['pro'].get('/api/conversations').json()['items']==[]
+
+
+HOME = {'X-UCP-Inbox':'home'}
+
+
+def test_home_transfer_and_priority(setup):
+    v = setup
+    approve(v, paid=True)
+    seed(v, 0, 1000)
+    with v['mod'].connect() as c:
+        for uid in (v['pid'], v['rid']):
+            for aid in (1, 2):
+                c.execute("INSERT INTO notifications(recipient_id,event_type,entity_id,created_at) VALUES(?,'new_message',?,?)",
+                          (uid, aid, v['mod'].now()))
+        c.execute('UPDATE projects SET suspended=1 WHERE id=2')
+        c.execute("UPDATE projects SET status='open' WHERE id=3")
+        c.execute("UPDATE applications SET status='pending' WHERE id=3")
+        c.execute('INSERT INTO candidate_tracking(application_id,reviewed_at,revision) VALUES(3,?,1)', (v['mod'].now(),))
+    for role, path in [('pro','my-applications'),('requester','conversations'),('pro','conversations')]:
+        full = v[role].get('/api/'+path)
+        home = v[role].get('/api/'+path, headers=HOME)
+        assert full.status_code==home.status_code==200
+        print(role, path, len(full.content), len(home.content))
+        assert len(home.content)*100 < len(full.content)
+        data = home.json()
+        rows = data['items']
+        key = 'id' if path=='my-applications' else 'application_id'
+        assert [x[key] for x in rows[:3]] == [1000,999,998]
+        if path=='my-applications':
+            assert [x[key] for x in rows[3:]] == [3,2]
+            assert data['pending_count']==data['reviewed_count']==data['blocked_count']==1
+            assert data['accepted_count']==999
+            assert rows[-1]['conversation_state']=='project_suspended'
+            assert all('history' not in x and 'chat_access' not in x for x in rows)
+        else:
+            assert rows[:3]==full.json()['items'][:3]
+            assert data['total']==data['accessible_count']==998
+            assert [x[key] for x in rows[3:]]==[1]
+
+
+def test_empty_locked_closed_home(setup):
+    v = setup
+    approve(v)
+    seed(v,0,9)
+    with v['mod'].connect() as c:
+        c.execute("UPDATE projects SET status='closed' WHERE id=1")
+        c.execute("UPDATE projects SET hidden=1 WHERE id=2")
+    for key in ['pro','requester']:
+        data = v[key].get('/api/conversations',headers=HOME).json()
+        assert data['total']==7 and data['accessible_count']==0
+        assert len(data['items'])==3 and all(not row['last_message_at'] for row in data['items'])
+    for key in ['other','intruder']:
+        assert v[key].get('/api/conversations',headers=HOME).json()==dict(items=[],total=0,accessible_count=0)
+    assert v['intruder'].get('/api/my-applications',headers=HOME).json()==dict(items=[],pending_count=0,
+        accepted_count=0,blocked_count=0,reviewed_count=0)
+    info = v['pro'].get('/api/my-applications',headers=HOME).json()
+    assert info['blocked_count']==info['accepted_count']==8
+    for path in ['my-applications','conversations']:
+        assert v['pro'].get('/api/'+path,headers={'X-UCP-Inbox':'all'}).status_code==422

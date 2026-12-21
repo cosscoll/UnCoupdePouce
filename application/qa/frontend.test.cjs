@@ -2318,7 +2318,7 @@ test('beta feedback preserves form contents after a server error',async()=>{
 test('UX release: clearly labelled 2026-12-15 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
  assert.match(html,/Recherche de chantiers · 17 décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-inbox-20261217'));
+ assert.ok(html.includes('/assets/app.js?v=ucp-home-20261221'));
  assert.ok(html.includes('/assets/style.css?v=ucp-pages-20261217'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
@@ -3750,5 +3750,30 @@ test('Long inboxes filter all results before drawing pages of twenty',async()=>{
    assert.match(rows()[0].textContent,/Plomberie 1(?:\D|$)/);
    assert.equal(x.calls.filter(c=>c.url.includes('/messages')).length,0);
   }finally{x.w.close()}
+ }
+});
+
+test('Home uses complete counts, previews three threads and leaves history private until opened',async()=>{
+ for(const role of ['requester','professional']){
+  const pro=role==='professional';
+  const items=[44,43,42,1].map(id=>({application_id:id,subscription_active:id===43?0:1,title:'Mission '+id,peer:'Camille'}));
+  const x=await boot({'/api/session':{id:2,name:'Alex',role,csrf:'test'},
+   '/api/my-applications':{items:[],pending_count:90,accepted_count:104,reviewed_count:32,blocked_count:4},
+   '/api/my-profile':{profile:{approved:1}},'/api/notifications?unread_only=true':{items:[{id:22,event_type:'new_message',entity_id:1,message:'Message'}],unread:1},
+   '/api/conversations':{items,total:104,accessible_count:100},'/api/v4/drafts':{items:[]},
+   '/api/conversations/44/messages?limit=40':{items:[]}},null,pro?'http://localhost:8765/professionnel#professional-home':'http://localhost:8765/#requester-home');
+  try{
+   const d=x.w.document,rows=d.querySelectorAll('.home-thread');
+   assert.equal(rows.length,3);
+   assert.match(rows[1].textContent,/Échange suspendu/);
+   assert.equal(rows[0].parentNode.querySelector('.overview-count').textContent,pro?'100':'104');
+   assert.match(d.querySelector('.home-priority').textContent,/Mission 1 · Camille/);
+   assert.equal(x.calls.find(c=>c.url==='/api/conversations').headers['X-UCP-Inbox'],'home');
+   if(pro)assert.deepEqual([...d.querySelectorAll('.overview-totals dd')].map(e=>e.textContent),['90','104']);
+   assert.ok(!x.calls.some(c=>c.url.includes('/messages')));
+   rows[0].querySelector('button').click();await tick();
+   assert.ok(x.calls.some(c=>c.url==='/api/conversations/44/messages?limit=40'));
+   assert.equal(x.calls.filter(c=>c.url==='/api/conversations').at(-1).headers['X-UCP-Inbox'],undefined);
+  }finally{x.close()}
  }
 });

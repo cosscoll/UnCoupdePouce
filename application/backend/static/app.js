@@ -22,6 +22,7 @@ function staleResponse(){return Object.assign(Error('Réponse ignorée : le comp
 async function api(path,o={}){
  const actor=appState.user,session=appState.csrf,method=o.method||'GET';
  const headers={Accept:'application/json'};
+ if(o.inboxHome)headers['X-UCP-Inbox']='home';
  if(o.projectMode)headers['X-UCP-Projects']=o.projectMode;
  if(method!=='GET')headers['x-ucp-csrf']=session||'';
  if(o.body!=null)headers['Content-Type']='application/json';
@@ -460,6 +461,18 @@ function applicationChatStatus(a){
  if(a.status!=='accepted'||a.project_status==='closed')return null;
  return a.conversation_state==='available'?'chat_ready':'chat_blocked';
 }
+function drawRecentThreads(node,items){
+ for(const c of items.slice(0,3)){
+  const accessible=conversationAccessible(c);
+  const control=button(accessible?'Lire cet échange':'Voir les conditions d’accès',
+   ()=>go('conversations',{conversationId:c.application_id}),'outline');
+  control.setAttribute('aria-label',control.textContent+' · '+c.title+' · '+c.peer);
+  const note=accessible?null:el('p',{class:'status-note',text:c.linked_profile_id&&!c.linked_active?
+   'Échange suspendu · profil artisan inactif.':'Échange suspendu · accès de test inactif.'});
+  node.append(el('div',{class:'item home-thread'},el('h4',{text:c.title}),
+   el('p',{class:'small muted',text:c.peer}),note,control));
+ }
+}
 function latestNotifiedConversation(notices,conversations){
  const available=new Map(conversations.filter(conversationAccessible).map(c=>[c.application_id,c]));
  for(const note of notices||[]){
@@ -548,8 +561,8 @@ async function renderRequesterHome(n){
    if(!data.items.length)node.append(el('p',{text:'Vous pouvez enregistrer une demande et la reprendre plus tard.'}));
   }},
   {title:'Mes échanges',path:'/conversations',view:'conversations',cta:'Voir mes échanges',draw(data,node){
-   node.append(el('strong',{class:'overview-count',text:data.items.length}),el('p',{class:'hint',text:'Conversations liées à vos sélections. Leur accès dépend des droits en cours ; ce nombre ne compte pas les messages non lus.'}));
-   for(const c of data.items.slice(0,3))node.append(el('div',{class:'item'},el('h4',{text:c.title}),el('p',{class:'small muted',text:c.peer})));
+   node.append(el('strong',{class:'overview-count',text:data.total??data.items.length}),el('p',{class:'hint',text:'Conversations liées à vos sélections. Leur accès dépend des droits en cours ; ce nombre ne compte pas les messages non lus.'}));
+   drawRecentThreads(node,data.items);
   }},
   {title:'Mes notifications',path:'/notifications?unread_only=true',view:'notifications',cta:'Voir mes notifications',draw(data,node){
    node.append(el('strong',{class:'overview-count',text:data.unread}),el('p',{class:'hint',text:'Notifications internes non lues.'}));
@@ -558,7 +571,7 @@ async function renderRequesterHome(n){
  ];
  await Promise.all(sections.map(async section=>{
   const box=panel(section.title),content=el('div');box.append(content,button(section.cta,()=>go(section.view),'link'));grid.append(box);
-  try{const data=await api(section.path);if(epoch!==renderEpoch)return;received[section.view==='projects'&&section.path==='/v4/drafts'?'drafts':section.view]=data;section.draw(data,content)}
+  try{const data=await api(section.path,{inboxHome:section.path==='/conversations'});if(epoch!==renderEpoch)return;received[section.view==='projects'&&section.path==='/v4/drafts'?'drafts':section.view]=data;section.draw(data,content)}
   catch(e){if(epoch===renderEpoch&&!e.stale)content.append(el('p',{class:'hint',text:'Cette rubrique est momentanément indisponible.'}),button('Réessayer',render,'link'))}
  }));
  paintPriority();
@@ -676,9 +689,9 @@ async function renderProfessionalHome(n){
  const quick=el('section',{class:'pro-quick-overview',role:'region','aria-label':'Raccourcis de suivi professionnel'});
  const quickMetrics=[
   {key:'projects',title:'Chantiers sans candidature',view:'projects',label:'Voir les chantiers',count:()=>snapshot.projects.unapplied_count??snapshot.projects.items.filter(p=>p.status==='open'&&!p.own_application).length},
-  {key:'applications',title:'Candidatures en attente',view:'applications',filter:'pending',label:'Suivre',count:()=>snapshot.applications.items.filter(a=>a.status==='pending'&&a.project_status!=='closed').length},
-  {key:'applications',title:'Candidatures sélectionnées',view:'applications',filter:'accepted',label:'Suivre',count:()=>snapshot.applications.items.filter(a=>a.status==='accepted'&&a.project_status!=='closed').length},
-  {key:'conversations',title:'Conversations accessibles',view:'conversations',label:'Voir les messages',count:()=>snapshot.conversations.items.filter(conversationAccessible).length}
+  {key:'applications',title:'Candidatures en attente',view:'applications',filter:'pending',label:'Suivre',count:()=>snapshot.applications.pending_count??snapshot.applications.items.filter(a=>a.status==='pending'&&a.project_status!=='closed').length},
+  {key:'applications',title:'Candidatures sélectionnées',view:'applications',filter:'accepted',label:'Suivre',count:()=>snapshot.applications.accepted_count??snapshot.applications.items.filter(a=>a.status==='accepted'&&a.project_status!=='closed').length},
+  {key:'conversations',title:'Conversations accessibles',view:'conversations',label:'Voir les messages',count:()=>snapshot.conversations.accessible_count??snapshot.conversations.items.filter(conversationAccessible).length}
  ];
  for(const metric of quickMetrics){
   metric.value=el('strong',{class:'pro-quick-count',text:'—'});
@@ -695,7 +708,9 @@ async function renderProfessionalHome(n){
   for(const metric of quickMetrics){
    const ready=!!snapshot[metric.key],broken=quickErrors.has(metric.key);
    metric.value.textContent=ready?String(metric.count()):'—';
-   metric.help.textContent=ready&&metric.filter==='pending'&&snapshot.applications.items.some(a=>a.status==='pending'&&a.reviewed_at)?snapshot.applications.items.filter(a=>a.status==='pending'&&a.reviewed_at).length+' avec examen confirmé':ready?'Données de votre compte':broken?'Indisponible · consultez la rubrique':'Chargement…';
+   const reviewed=metric.filter==='pending'&&ready?(snapshot.applications.reviewed_count??
+    snapshot.applications.items.filter(a=>a.status==='pending'&&a.project_status!=='closed'&&a.reviewed_at).length):0;
+   metric.help.textContent=reviewed?reviewed+' avec examen confirmé':ready?'Données de votre compte':broken?'Indisponible · consultez la rubrique':'Chargement…';
   }
  }
  function updatePriority(){
@@ -706,6 +721,9 @@ async function renderProfessionalHome(n){
   const blocked=applications.filter(a=>applicationChatStatus(a)==='chat_blocked');
   const accessible=conversations.filter(conversationAccessible);
   const pending=applications.filter(a=>a.status==='pending'&&a.project_status!=='closed');
+  const blockedCount=snapshot.applications?.blocked_count??blocked.length;
+  const pendingCount=snapshot.applications?.pending_count??pending.length;
+  const accessibleCount=snapshot.conversations?.accessible_count??accessible.length;
   let title,description,cta,run;
   if(snapshot.profile&&!profile){
    title='Complétez votre profil professionnel';
@@ -719,23 +737,23 @@ async function renderProfessionalHome(n){
    title='Un message à retrouver';
    description=message.title+' · '+message.peer;
    cta='Lire le message';run=()=>go('conversations',{conversationId:message.application_id});
-  }else if(blocked.length){
-   const single=blocked.length===1?blocked[0]:null;
+  }else if(blockedCount){
+   const single=blockedCount===1?blocked[0]:null;
    const reasons={project_suspended:'Le demandeur a suspendu le chantier.',linked_inactive:'Le profil d’équipe retenu est inactif.',
     test_access_required:'L’accès de test à la messagerie doit être activé.',unavailable:'Les échanges sont actuellement indisponibles.'};
-   title=single?'Votre candidature est retenue, l’échange est indisponible':blocked.length+' sélections avec une messagerie indisponible';
+   title=single?'Votre candidature est retenue, l’échange est indisponible':blockedCount+' sélections avec une messagerie indisponible';
    description=single?single.title+' · '+(reasons[single.conversation_state]||reasons.unavailable):'Retrouvez les chantiers concernés et le motif indiqué pour chacun.';
    cta=single?'Consulter la candidature':'Voir les sélections concernées';
    run=()=>go('applications',{applicationId:single?.id,applicationFilters:{status:'chat_blocked'}});
-  }else if(accessible.length){
-   const single=accessible.length===1?accessible[0]:null;
+  }else if(accessibleCount){
+   const single=accessibleCount===1?accessible[0]:null;
    title=single?'Votre conversation est accessible':'Vos conversations sont accessibles';
    description=single?single.title+' · '+single.peer:'Retrouvez les projets pour lesquels un échange est disponible.';
    cta=single?'Ouvrir la conversation':'Ouvrir mes messages';run=()=>go('conversations',{conversationId:single?.application_id});
-  }else if(pending.length){
-   title=pending.length===1?'Vous avez une candidature en attente':pending.length+' candidatures en attente';
-   description=pending.length===1?pending[0].title:'Les demandeurs examinent les candidatures de ces chantiers.';
-   cta='Voir les candidatures en attente';run=()=>go('applications',{applicationFilter:'pending',applicationId:pending.length===1?pending[0].id:null});
+  }else if(pendingCount){
+   title=pendingCount===1?'Vous avez une candidature en attente':pendingCount+' candidatures en attente';
+   description=pendingCount===1?pending[0].title:'Les demandeurs examinent les candidatures de ces chantiers.';
+   cta='Voir les candidatures en attente';run=()=>go('applications',{applicationFilter:'pending',applicationId:pendingCount===1?pending[0].id:null});
   }else if(!snapshot.projects){
    title='Vos chantiers restent à charger';
    description='Le nombre de chantiers disponibles n’a pas pu être vérifié.';
@@ -762,14 +780,15 @@ async function renderProfessionalHome(n){
  });
  const applications=section('Vos candidatures','applications',(data,node)=>{
   const active=data.items.filter(a=>a.project_status!=='closed');
-  node.append(el('dl',{class:'overview-totals'},el('dt',{text:'En attente · projet non clôturé'}),el('dd',{text:active.filter(a=>a.status==='pending').length}),el('dt',{text:'Sélectionnées · projet non clôturé'}),el('dd',{text:active.filter(a=>a.status==='accepted').length})));
+  node.append(el('dl',{class:'overview-totals'},el('dt',{text:'En attente · projet non clôturé'}),el('dd',{text:data.pending_count??active.filter(a=>a.status==='pending').length}),el('dt',{text:'Sélectionnées · projet non clôturé'}),el('dd',{text:data.accepted_count??active.filter(a=>a.status==='accepted').length})));
   for(const a of data.items.slice(0,3))node.append(el('div',{class:'item'},el('h4',{text:a.title}),a.project_cancelled&&a.status==='rejected'?null:badge(a.status),a.project_status==='closed'?el('span',{class:'chip',text:a.project_cancelled?'Projet annulé':'Projet clôturé'}):null,button('Voir cette candidature',()=>go('applications',{applicationId:a.id}),'outline')));
  });
  const messages=section('Conversations accessibles','conversations',(data,node)=>{
   const available=data.items.filter(conversationAccessible);
-  node.append(el('strong',{class:'overview-count',text:available.length}),el('p',{class:'hint',text:'Après sélection et contrôle des droits de test. Ce compteur ne représente pas des messages non lus.'}));
-  const locked=data.items.length-available.length;
+  node.append(el('strong',{class:'overview-count',text:data.accessible_count??available.length}),el('p',{class:'hint',text:'Après sélection et contrôle des droits de test. Ce compteur ne représente pas des messages non lus.'}));
+  const locked=(data.total??data.items.length)-(data.accessible_count??available.length);
   if(locked)node.append(el('p',{class:'status-note',text:locked+' échange(s) nécessitent une activation de test ou un profil lié actif.'}));
+  drawRecentThreads(node,data.items);
  });
  const profile=section('Profil et accès de test','profile',(data,node)=>{
   const d=data.declaration;
@@ -794,7 +813,7 @@ async function renderProfessionalHome(n){
  });
  async function load(target,path){
   try{
-   const data=await api(path,path==='/projects'?{projectMode:'home'}:{});if(epoch!==renderEpoch)return false;
+   const data=await api(path,path==='/projects'?{projectMode:'home'}:{inboxHome:path==='/my-applications'||path==='/conversations'});if(epoch!==renderEpoch)return false;
    const key=path.split('?')[0].replace('/my-','/').slice(1);snapshot[key]=data;quickErrors.delete(key);
    if(key==='projects')drawRecommendations(recommendations,data);
    if(key==='notifications')drawSearchAlerts(alertBox,data.search_alerts,()=>epoch===renderEpoch,()=>load(target,path));
