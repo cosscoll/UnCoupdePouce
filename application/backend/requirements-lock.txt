@@ -24,3 +24,6 @@ dnspython==2.9.0
 email-validator==2.3.0
 psycopg==3.2.12
 psycopg-binary==3.2.12
+cryptography==50.0.0
+cffi==2.1.1
+pycparser==3.0
