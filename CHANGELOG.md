@@ -1,5 +1,14 @@
 # UCP · Journal des modifications
 
+## 22 décembre 2026 — R23 · Messagerie et zoom à 200 %
+
+[Version af21ea5](https://github.com/cosscoll/UnCoupdePouce/commit/af21ea530b916f4cf07233153c0752fa2a1d1c37) · [Suite générale](https://github.com/cosscoll/UnCoupdePouce/actions/runs/50833910204) · [Recette PostgreSQL et Chromium](https://github.com/cosscoll/UnCoupdePouce/actions/runs/50833910142)
+
+- « Écrire un message » place le curseur dans la saisie lorsque les réponses sont permises. « Retour aux échanges » retrouve la conversation sélectionnée ou la recherche si elle est masquée.
+- La sélection du même fil ouvert conserve le brouillon en mémoire et ramène au titre. Aucune persistance après fermeture de page.
+- 458 tests Python et 293 tests Node réussis. Les deux profils passent sur neuf largeurs chacun et au zoom natif Chromium de 200 % avec retour à 100 % sans perte de la saisie.
+- Vercel a déployé af21ea5 sur la préproduction privée. L’API de santé et le script refusent les accès anonymes (401). Les essais connectés sur cette instance et les tests sur iPhone et Android physiques restent ouverts. Voir le chapitre 17.12 du cahier des charges.
+
 ## 21 décembre 2026 — R23, R27 et R29 · Navigation et restauration
 
 [Version 01ff0b5](https://github.com/cosscoll/UnCoupdePouce/commit/01ff0b53da15c6444aecb108201db9506ef53bac) · [Suite générale](https://github.com/cosscoll/UnCoupdePouce/actions/runs/50818791964) · [Recette PostgreSQL et Chromium](https://github.com/cosscoll/UnCoupdePouce/actions/runs/50817690046)
