@@ -1,5 +1,14 @@
 # UCP · Journal des modifications
 
+## 24 décembre 2026 — R27 · Écritures concurrentes en messagerie
+
+[Version 922dee7](https://github.com/cosscoll/UnCoupdePouce/commit/922dee7fc20e29200b5ac394ba4f5babb006f299) · [Suite générale](https://github.com/cosscoll/UnCoupdePouce/actions/runs/51566092941) · [Recette PostgreSQL et Chromium](https://github.com/cosscoll/UnCoupdePouce/actions/runs/51566092993)
+
+- La recette de messagerie s’exécute après les contrôles de navigation sur le fil initial de 55 messages. Elle couvre SQLite et le service PostgreSQL 16 isolé de GitHub Actions.
+- Quatre essais simultanés du même envoi donnent un seul message. Le réemploi de la clé avec un texte différent renvoie 409. Un compte extérieur reçoit 403. Les 20 envois supplémentaires répartis en cinq lots de quatre conservent leurs auteurs et leurs textes malgré des clés communes entre comptes. Vérification des 21 notifications internes, dont 11 pour le professionnel et 10 pour le particulier.
+- Sur cette exécution PostgreSQL, p95 de 254,6 ms pour 60 lectures et 81,5 ms pour les 20 écritures indépendantes. La charge mixte et les démarrages à froid restent à mesurer. Aucun changement de comportement de l’interface.
+- 458 tests Python et 293 tests Node réussis. Zoom natif à 200 % validé pour les deux profils. Le notebook de reprise utilise directement la recette du dépôt. Voir le chapitre 17.13 du cahier des charges.
+
 ## 22 décembre 2026 — R23 · Messagerie et zoom à 200 %
 
 [Version af21ea5](https://github.com/cosscoll/UnCoupdePouce/commit/af21ea530b916f4cf07233153c0752fa2a1d1c37) · [Suite générale](https://github.com/cosscoll/UnCoupdePouce/actions/runs/50833910204) · [Recette PostgreSQL et Chromium](https://github.com/cosscoll/UnCoupdePouce/actions/runs/50833910142)
