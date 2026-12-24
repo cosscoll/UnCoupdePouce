@@ -1,5 +1,6 @@
 """R23/R27. Run in a new process. No hosted database or application is used."""
 import argparse
+import json
 import os
 from pathlib import Path
 import secrets
@@ -102,6 +103,84 @@ def exercise(base, tokens, aid):
     print(f'R27 60 requests, 4 workers, median={statistics.median(timings):.1f} ms p95={timings[56]:.1f} ms')
 
 
+def exercise_writes(app, base, tokens, aid):
+    """Run after browser assertions, which require the original 55 messages."""
+    endpoint = f'/api/conversations/{aid}/messages'
+    auth, users = {}, {}
+    with httpx.Client(base_url=base, trust_env=False) as client:
+        for actor, token in tokens.items():
+            headers = {'Cookie': 'ucp_lab_sid=' + token}
+            session = client.get('/api/session', headers=headers).raise_for_status().json()
+            users[actor] = session['id']
+            auth[actor] = {**headers, 'x-ucp-csrf': session['csrf']}
+
+    def counts():
+        with app.connect() as c:
+            return tuple(c.execute(sql, (aid,)).fetchone()[0] for sql in (
+                'SELECT COUNT(*) FROM messages WHERE application_id=?',
+                'SELECT COUNT(*) FROM message_retries WHERE application_id=?',
+                "SELECT COUNT(*) FROM notifications WHERE event_type='new_message' AND entity_id=?"))
+
+    def batch(entries):
+        start_line = threading.Barrier(len(entries), timeout=15)
+
+        def post(entry):
+            actor, key, body = entry
+            headers = {**auth[actor], 'Idempotency-Key': key}
+            with httpx.Client(base_url=base, trust_env=False, timeout=20) as client:
+                start_line.wait()
+                start = time.perf_counter()
+                response = client.post(endpoint, headers=headers, json={'body': body})
+                elapsed = 1000 * (time.perf_counter() - start)
+                return response.status_code, response.json().get('id'), elapsed
+
+        with ThreadPoolExecutor(max_workers=len(entries)) as pool:
+            return list(pool.map(post, entries))
+
+    initial = counts()
+    duplicate = ('Camille', 'reprise_message_0001', 'Quel jour pour une visite ?')
+    first = batch([duplicate] * 4)
+    assert all(status == 201 and mid for status, mid, _ in first), first
+    assert len({mid for _, mid, _ in first}) == 1, first
+    after_retry = tuple(n + 1 for n in initial)
+    assert counts() == after_retry
+    denied = batch([('Camille', duplicate[1], 'Texte différent'),
+                    ('Autre', 'reprise_message_test', 'Message hors du fil')])
+    assert denied[0][0] == 409 and denied[1][0] in (403, 404), denied
+    assert counts() == after_retry
+
+    expected = {first[0][1]: duplicate}
+    timings = []
+    for i in range(5):
+        # Both senders deliberately reuse the same keys, scoped by sender.
+        entries = [(('Camille', 'Atelier')[j % 2], f'reprise_lot_{i:03d}_{j//2:03d}',
+                    f'Essai fictif {i} numéro {j}') for j in range(4)]
+        for entry, (status, mid, elapsed) in zip(entries, batch(entries)):
+            assert status == 201 and mid and mid not in expected, (status, mid)
+            expected[mid] = entry
+            timings.append(elapsed)
+
+    delta = [a - b for a, b in zip(counts(), initial)]
+    assert delta == [21, 21, 21], delta
+    with app.connect() as c:
+        rows = c.execute("""SELECT m.id, m.sender_id, m.body, r.retry_key
+            FROM messages m JOIN message_retries r ON r.message_id=m.id
+            AND r.application_id=m.application_id AND r.sender_id=m.sender_id
+            WHERE m.application_id=?""", (aid,)).fetchall()
+        actual = {r['id']: (r['sender_id'], r['retry_key'], r['body']) for r in rows}
+        assert actual == {mid: (users[actor], key, body)
+                          for mid, (actor, key, body) in expected.items()}
+        recipients = c.execute("""SELECT recipient_id, COUNT(*) AS total FROM notifications
+            WHERE event_type='new_message' AND entity_id=? GROUP BY recipient_id""", (aid,)).fetchall()
+        assert {r['recipient_id']: r['total'] for r in recipients} == {
+            users['Atelier']: 11, users['Camille']: 10}
+    print('R27 writes', json.dumps(dict(
+        messages=delta[0], notifications=delta[2], retry_rows=delta[1],
+        duplicate_send_count=4, duplicate_saved=1, conflict=denied[0][0], outside=denied[1][0],
+        independent_writes=len(timings), median_ms=round(statistics.median(timings), 1),
+        p95_ms=round(sorted(timings)[18], 1))))
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--postgres',action='store_true')
@@ -139,6 +218,7 @@ def main():
                 from keyboard import check, check_native_zoom
                 check(base,tokens)
                 check_native_zoom(base,tokens)
+            exercise_writes(app, base, tokens, aid)
         finally:
             server.should_exit=True
             thread.join(10)
