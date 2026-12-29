@@ -1,5 +1,14 @@
 # UCP · Journal des modifications
 
+## 29 décembre 2026 — R27 · Lecture et envoi en parallèle
+
+[Version 2cf7a62](https://github.com/cosscoll/UnCoupdePouce/commit/2cf7a624a03cb9cb2e3a3b43d2453b711409dc87) · [Suite générale](https://github.com/cosscoll/UnCoupdePouce/actions/runs/52493883184) · [Recette PostgreSQL et Chromium](https://github.com/cosscoll/UnCoupdePouce/actions/runs/52493883298)
+
+- Un envoi confirmé pendant la lecture de l’historique ou le rafraîchissement automatique déclenche une nouvelle lecture à la fin de la requête en cours si le fil reste actif et accessible. Aucun renvoi automatique. Le texte en cours de saisie reste intact.
+- Trois fils de dix messages au départ, dix tours de trois lectures et trois écritures. Les deux participants retrouvent vingt messages dans chaque fil, dans l’ordre et sans doublon. Contrôle du contenu, des auteurs et des curseurs dans les deux sens.
+- Sur PostgreSQL 16 isolé, le 95ᵉ percentile atteint 107,7 ms en lecture et 123,5 ms en écriture. Les essais connectés sur réseau mobile et les démarrages à froid restent à mesurer.
+- 458 tests Python et 295 tests Node réussis. Les deux parcours Chromium passent au zoom natif de 200 %. Notebook SQLite et cahier des charges actualisés, chapitre 17.14.
+
 ## 24 décembre 2026 — R27 · Écritures concurrentes en messagerie
 
 [Version 922dee7](https://github.com/cosscoll/UnCoupdePouce/commit/922dee7fc20e29200b5ac394ba4f5babb006f299) · [Suite générale](https://github.com/cosscoll/UnCoupdePouce/actions/runs/51566092941) · [Recette PostgreSQL et Chromium](https://github.com/cosscoll/UnCoupdePouce/actions/runs/51566092993)
