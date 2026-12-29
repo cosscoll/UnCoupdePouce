@@ -2315,10 +2315,10 @@ test('beta feedback preserves form contents after a server error',async()=>{
  }finally{x.close()}
 });
 
-test('UX release: clearly labelled 2026-12-15 version and versioned static assets are present',async()=>{
+test('UX release: clearly labelled 2026-12-29 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
- assert.match(html,/Accès au clavier · 21 décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-chat-nav-20261221'));
+ assert.match(html,/Messagerie · 29 décembre 2026/);
+ assert.ok(html.includes('/assets/app.js?v=ucp-chat-sync-20261229-2'));
  assert.ok(html.includes('/assets/style.css?v=ucp-chat-nav-20261221'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
@@ -2339,7 +2339,7 @@ test('UX release: clearly labelled 2026-12-15 version and versioned static asset
   assert.match(x.w.document.querySelector('#dialog').textContent,/toucher extérieur/);
   assert.match(x.w.document.querySelector('#dialog').textContent,/681 à 960 pixels/);
   assert.match(x.w.document.querySelector('#dialog').textContent,/Bêta privée : un guide de parcours/);
-  assert.match(x.w.document.querySelector('#dialog').textContent,/2026\.12\.21/);
+  assert.match(x.w.document.querySelector('#dialog').textContent,/2026\.12\.29/);
  }finally{x.close()}
 });
 

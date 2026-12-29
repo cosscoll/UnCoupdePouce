@@ -4042,7 +4042,8 @@ $('#dialog').addEventListener('close',()=>{if($('#dialog').open)return;const pre
 $('#dialog-close').addEventListener('click',()=>$('#dialog').close());
 $('#release-notes').addEventListener('click',()=>{
  const details=el('div',{class:'release-notes-dialog'},
-  el('p',{text:'Mise à jour du 21 décembre 2026 · Bêta privée'}),
+  el('p',{text:'Mise à jour du 29 décembre 2026 · Bêta privée'}),
+  el('p',{text:'Si vous envoyez un message pendant le chargement de la conversation, le fil se met à jour dès la fin de la lecture en cours. Votre message est envoyé une seule fois.'}),
   el('p',{text:'Dans un échange, « Écrire un message » rejoint la zone de saisie. « Retour aux échanges » retrouve la liste sans effacer votre texte tant que la messagerie reste ouverte.'}),
   el('p',{text:'Au clavier, activez « Aller au contenu » pour rejoindre le titre de la rubrique en cours sans quitter votre formulaire. Échap referme le menu mobile.'}),
   el('p',{text:'Depuis votre accueil, ouvrez un échange récent dans le détail de votre activité. Les particuliers peuvent aussi retrouver la dernière version de leur brouillon et examiner les candidatures en attente.'}),
@@ -4099,7 +4100,7 @@ $('#release-notes').addEventListener('click',()=>{
    el('li',{text:'Annonce de chantier : renseignez une surface, une longueur, une largeur ou une hauteur dans l’étape « Les détails ». Ces mesures facultatives sont enregistrées avec le brouillon, visibles dans le projet et modifiables avant sélection.'})
   ),
   ),
-  el('p',{class:'small muted',text:'Version 2026.12.21. Les modifications concernent les espaces connectés. Une partie des informations est accessible après ouverture des sections repliables.'})
+  el('p',{class:'small muted',text:'Version 2026.12.29. Les modifications concernent les espaces connectés. Une partie des informations est accessible après ouverture des sections repliables.'})
  );
  showDialog('Les nouveautés UX/UI d’UCP',details);
 });
