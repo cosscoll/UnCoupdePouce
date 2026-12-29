@@ -181,6 +181,104 @@ def exercise_writes(app, base, tokens, aid):
         p95_ms=round(sorted(timings)[18], 1))))
 
 
+def exercise_mixed(app, base, tokens):
+    """Three real HTTP readers and three writers, with deterministic page boundaries."""
+    with app.connect() as c:
+        threads = [row[0] for row in c.execute(
+            "SELECT id FROM applications WHERE status='accepted' ORDER BY id LIMIT 3").fetchall()]
+        original = {aid: [row[0] for row in c.execute(
+            'SELECT id FROM messages WHERE application_id=? ORDER BY id', (aid,)).fetchall()]
+            for aid in threads}
+    assert len(threads) == 3 and all(len(ids) == 10 for ids in original.values())
+    actors = ('Camille', 'Atelier')
+    headers, users = {}, {}
+    history, recent, sent = {}, {}, {aid: [] for aid in threads}
+    reads, writes = [], []
+
+    def ids(page):
+        return [row['id'] for row in page['items']]
+
+    def endpoint(aid):
+        return f'/api/conversations/{aid}/messages'
+
+    with httpx.Client(base_url=base, trust_env=False, timeout=20) as client:
+        for actor in actors:
+            cookie = {'Cookie': 'ucp_lab_sid=' + tokens[actor]}
+            session = client.get('/api/session', headers=cookie).raise_for_status().json()
+            headers[actor] = {**cookie, 'x-ucp-csrf': session['csrf']}
+            users[actor] = session['id']
+        for aid in threads:
+            page = client.get(endpoint(aid), params={'limit': 2},
+                              headers=headers['Camille']).raise_for_status().json()
+            history[aid], recent[aid] = ids(page), []
+            assert history[aid] == original[aid][-2:]
+            assert page['next_before_id'] == history[aid][0]
+
+        def request(barrier, aid, auth, method, **kwargs):
+            barrier.wait(timeout=15)
+            start = time.perf_counter()
+            response = client.request(method, endpoint(aid), headers=auth, **kwargs)
+            elapsed = (time.perf_counter() - start) * 1000
+            return response.raise_for_status().json(), elapsed
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            for turn in range(10):
+                barrier = threading.Barrier(6)
+                pending = {}
+                for aid in threads:
+                    writer, reader = actors[turn % 2], actors[1 - turn % 2]
+                    if turn < 4:
+                        params = dict(limit=2, before_id=history[aid][0])
+                    else:
+                        cursor = recent[aid][-1] if recent[aid] else original[aid][-1]
+                        params = dict(limit=1, after_id=cursor)
+                    write_headers = {**headers[writer], 'Idempotency-Key': f'mixed_message_{turn:03d}'}
+                    body = f'Fil {aid} tour {turn}'
+                    pending[aid] = (
+                        pool.submit(request, barrier, aid, headers[reader], 'GET', params=params),
+                        pool.submit(request, barrier, aid, write_headers, 'POST', json={'body': body}))
+                for aid, (read, write) in pending.items():
+                    page, latency = read.result()
+                    reads.append(latency)
+                    result, latency = write.result()
+                    writes.append(latency)
+                    sent[aid].append(result['id'])
+                    if turn < 4:
+                        history[aid][:0] = ids(page)
+                        assert history[aid] == original[aid][-(turn+2)*2:]
+                        assert page['next_before_id'] == (history[aid][0] if turn < 3 else None)
+                    else:
+                        # The earlier four rounds guarantee a backlog even when the GET wins.
+                        assert page['more_recent'] and ids(page) == [sent[aid][turn-4]]
+                        recent[aid].extend(ids(page))
+
+        for aid in threads:
+            for offset in (6, 8):
+                page = client.get(endpoint(aid), params=dict(limit=2, after_id=recent[aid][-1]),
+                                  headers=headers['Camille']).raise_for_status().json()
+                assert ids(page) == sent[aid][offset:offset+2]
+                assert page['more_recent'] == (offset == 6)
+                recent[aid].extend(ids(page))
+            merged = history[aid] + recent[aid]
+            assert merged == original[aid] + sent[aid] and len(set(merged)) == 20
+            for actor in actors:
+                page = client.get(endpoint(aid), params={'limit': 40},
+                                  headers=headers[actor]).raise_for_status().json()
+                assert ids(page) == merged
+                for index, row in enumerate(page['items'][10:]):
+                    assert row['body'] == f'Fil {aid} tour {index}'
+                    assert row['sender_id'] == users[actors[index % 2]]
+    assert len({mid for group in sent.values() for mid in group}) == 30
+
+    def metrics(values):
+        assert len(values) == 30
+        return dict(count=len(values), median_ms=round(statistics.median(values), 1),
+                    p95_ms=round(sorted(values)[28], 1))
+
+    print('R27 mixed', json.dumps(dict(threads=3, rounds=10, workers=6, reads=metrics(reads),
+                                      writes=metrics(writes), verified_per_thread=20)))
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--postgres',action='store_true')
@@ -219,6 +317,7 @@ def main():
                 check(base,tokens)
                 check_native_zoom(base,tokens)
             exercise_writes(app, base, tokens, aid)
+            exercise_mixed(app, base, tokens)
         finally:
             server.should_exit=True
             thread.join(10)

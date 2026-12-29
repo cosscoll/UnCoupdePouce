@@ -2396,7 +2396,7 @@ async function openChat(n,a,drafts=new Map(),returnToThreads=null){
   if(draft)sendStatus.textContent='Brouillon retrouvé dans cette conversation.';
   let pending=draft?.pending||null,busy=false,blocked=true,timer=null,sending=false;
   photo=draft?.photo||null;photoType=draft?.photoType||'image/jpeg';paintPhoto();attach.disabled=true;
-  let before=null,latest=null;
+  let before=null,latest=null,refreshAfterSend=false;
   function remember(){
    if(textarea.value||photo)drafts.set(a.application_id,{text:textarea.value,pending,photo,photoType});
    else drafts.delete(a.application_id);
@@ -2451,7 +2451,13 @@ async function openChat(n,a,drafts=new Map(),returnToThreads=null){
     if(e.status===403||e.status===404){closeSearch?.();clear(log);before=latest=null;older.hidden=newer.hidden=jump.hidden=true;}
     status.textContent=e.message+' Votre saisie reste dans cette page. Aucun message n’est renvoyé automatiquement.';
     status.hidden=false;retry.hidden=false;
-   }finally{busy=false;retry.disabled=older.disabled=newer.disabled=false;updateSend()}
+   }finally{
+    busy=false;retry.disabled=older.disabled=newer.disabled=false;updateSend();
+    if(refreshAfterSend){
+     refreshAfterSend=false;
+     if(valid()&&!blocked)await refresh();
+    }
+   }
   }
   form.addEventListener('submit',async e=>{
     e.preventDefault();if(acting||blocked||sending||reading||!valid())return;
@@ -2463,7 +2469,9 @@ async function openChat(n,a,drafts=new Map(),returnToThreads=null){
      if(!valid())return;
      if(result){
       pending=null;photo=null;paintPhoto();if(textarea.value.trim()===body)form.reset();remember();sendStatus.textContent='Message confirmé par le serveur.';
-      await refresh();
+      // An in-flight GET may have captured the thread before this POST committed.
+      if(busy)refreshAfterSend=true;
+      else await refresh();
      }else{
       sendStatus.textContent='Envoi non confirmé. '+($('#alert').textContent||'')+' Vérifiez les messages avant de réessayer avec le même identifiant.';
      }

@@ -3841,3 +3841,43 @@ test('conversation shortcuts restore focus without reloading or sending the draf
   assert.equal(x.calls.length,calls);
  }finally{x.close()}
 });
+
+for(const history of [false,true]){
+ test('a confirmed send during '+(history?'history pagination':'polling')+' refreshes once from the latest cursor',async()=>{
+  const path='/api/conversations/12/messages',page=path+'?limit=40';
+  const msg=id=>({id,sender_id:id===23?1:2,body:'Message '+id,created_at:'2026-12-29T10:00:00Z'});
+  let release,poll;
+  const delayed=new Promise(resolve=>{release=resolve});
+  const waiting=page+(history?'&before_id=21':'&after_id=21');
+  const next=page+(history?'&after_id=21':'&after_id=22');
+  const x=await boot({
+   [page]:{items:[msg(21)],next_before_id:21},
+   [waiting]:()=>delayed,
+   [next]:{items:history?[msg(22),msg(23)]:[msg(23)]},
+   ['POST '+path]:{id:23,ok:true}
+  },w=>{
+   Object.defineProperty(w.document,'hidden',{value:false});
+   w.setInterval=fn=>{poll=fn;return 1};w.clearInterval=()=>{};
+  });
+  try{
+   const w=x.w,d=w.document,holder=d.createElement('section');
+   d.body.append(holder);
+   await w.openChat(holder,{application_id:12,peer:'Atelier',title:'Cuisine'});
+   if(history)savedButton(w,'Afficher les messages précédents','body > section').click();
+   else poll();
+   await tick();
+   assert.equal(x.calls.filter(c=>c.url===waiting).length,1);
+   input(w,'body > section .chat-compose textarea','Message 23');
+   submit(w,'body > section .chat-compose');await tick();
+   assert.match(holder.querySelector('.chat-send-status').textContent,/confirmé/);
+   assert.equal(x.calls.filter(c=>c.url===next).length,0);
+   input(w,'body > section .chat-compose textarea','Mon prochain message');
+   release({items:[msg(history?20:22)]});await tick();await tick();
+   assert.equal(x.calls.filter(c=>c.url===next).length,1);
+   assert.equal(x.calls.filter(c=>c.method==='POST'&&c.url===path).length,1);
+   assert.equal(holder.querySelector('textarea').value,'Mon prochain message');
+   assert.deepEqual([...holder.querySelectorAll('.bubble .case-text')].map(n=>n.textContent),
+    (history?[20,21,22,23]:[21,22,23]).map(id=>'Message '+id));
+  }finally{x.dom.window.close()}
+ });
+}
