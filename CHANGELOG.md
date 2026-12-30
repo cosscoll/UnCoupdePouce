@@ -1,5 +1,14 @@
 # UCP · Journal des modifications
 
+## 30 décembre 2026 — Synchronisation de la liste des échanges
+
+[Version 19c36ff](https://github.com/cosscoll/UnCoupdePouce/commit/19c36ff4f140ef56c4fb2691e25887e2ea853b68) · [Suite générale](https://github.com/cosscoll/UnCoupdePouce/actions/runs/52791380012) · [Recette PostgreSQL et Chromium](https://github.com/cosscoll/UnCoupdePouce/actions/runs/52791379988)
+
+- La liste des conversations se recharge toutes les 30 secondes au premier plan, au retour sur l’onglet et à la reconnexion. Le bouton « Actualiser les échanges » lance une vérification manuelle. La recherche et le brouillon restent disponibles si le fil reste ouvert et accessible.
+- Une liste vide peut recevoir son premier échange. En cas d’erreur réseau, la dernière liste reste visible. Une conversation retirée est fermée au prochain relevé réussi.
+- Deux sessions HTTP du même compte retrouvent les mêmes compteurs. Le serveur refuse le jeton CSRF de l’autre session. La déconnexion du second client laisse le premier actif.
+- 458 tests Python et 298 tests Node réussis. Les notifications sur téléphones physiques restent à valider. Voir le chapitre 17.16 du cahier des charges.
+
 ## 30 décembre 2026 — Alertes personnelles par échange
 
 [Version 599d3e3](https://github.com/cosscoll/UnCoupdePouce/commit/599d3e39131176aace4f666e49f129efecef796a) · [Suite générale](https://github.com/cosscoll/UnCoupdePouce/actions/runs/52789116526) · [Recette PostgreSQL et Chromium](https://github.com/cosscoll/UnCoupdePouce/actions/runs/52789116596)
