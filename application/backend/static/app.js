@@ -1,6 +1,7 @@
 'use strict';
 const $=s=>document.querySelector(s);
 const appState={user:null,csrf:null,view:null},trades={};
+let stopInboxSync=null;
 let catalog=[],renderEpoch=0,currentDraft=null,wizardStep=1,chatTimer=null,chatEpoch=0,dialogEpoch=0;
 const draftSaveStates=new WeakMap();let draftSaveTimer=null,dialogReturnFocus=null;
 const labels={open:'Ouvert aux candidatures',selected:'Professionnel sélectionné',closed:'Clôturé',cancelled:'Annulé',suspended:'Suspendu',pending:'En attente',accepted:'Sélectionnée',rejected:'Non retenue',withdrawn:'Retirée'};
@@ -445,6 +446,7 @@ function menu(){
  }
 }
 async function render(options={}){
+ if(stopInboxSync){stopInboxSync();stopInboxSync=null}
  foregroundNotices.session();
  guidedHelp?.sync();const hasAssistant=!!appState.user&&['requester','professional'].includes(appState.user.role);$('#chatbot-launcher').hidden=!hasAssistant;
  ++chatEpoch;const epoch=++renderEpoch;clearInterval(chatTimer);chatTimer=null;const u=appState.user;
@@ -2116,15 +2118,11 @@ async function renderConversations(n,{conversationId,returnApplicationId,applica
  }
  const epoch=renderEpoch;
  n.append(heading('Vos échanges, au même endroit.','Les conversations sont privées et liées à une candidature sélectionnée. Le serveur vérifie les droits à chaque ouverture et à chaque envoi.'));
- const items=(await api('/conversations',{threadAlerts:true})).items;
+ let items=(await api('/conversations',{threadAlerts:true})).items;
  if(epoch!==renderEpoch)return;
  // Match only conversations listed for the current account, even when a notice carries an older ID.
  const requested=items.find(a=>a.application_id===conversationId);
  if(conversationId&&!requested)n.append(el('p',{class:'status-note',role:'status',text:'Cet échange n’est plus accessible depuis votre compte.'}));
- if(!items.length){
-  n.append(empty('Pas encore de conversation.','La messagerie devient disponible après sélection et activation des droits de test du professionnel.'));
-  return;
- }
  const filter=el('input',{type:'search',placeholder:'Rechercher un projet ou un interlocuteur…','aria-label':'Rechercher dans mes conversations',maxlength:120});
  const list=el('div',{class:'conversation-list-items',role:'group','aria-label':'Sélectionner une conversation'});
  const count=el('p',{class:'small muted',role:'status','aria-live':'polite'});
@@ -2136,11 +2134,13 @@ async function renderConversations(n,{conversationId,returnApplicationId,applica
   draw();
  },'outline');
  toggleAlerts.setAttribute('aria-pressed','false');
- const sidebar=el('aside',{class:'conversation-list'},el('label',{class:'conversation-search-label'},'Mes conversations',filter),toggleAlerts,count,list,
+ const syncStatus=el('p',{class:'small muted',role:'status',hidden:true});
+ const reload=button('Actualiser les échanges',()=>sync(true),'link');
+ const sidebar=el('aside',{class:'conversation-list'},el('label',{class:'conversation-search-label'},'Mes conversations',filter),toggleAlerts,reload,syncStatus,count,list,
   el('p',{class:'hint',text:'Les alertes sont personnelles. Aucun accusé de lecture n’est envoyé à votre interlocuteur.'}));
  const chat=el('section',{class:'chat','aria-label':'Conversation choisie'},el('p',{text:'Choisissez un échange pour retrouver les messages.'}));
  n.append(el('div',{class:'messages'},sidebar,chat));
- let selected=null;
+ let selected=null,revision=0;
  const buttons=new Map(),drafts=new Map();
  function returnToThreads(){
   if(epoch!==renderEpoch)return;
@@ -2153,8 +2153,11 @@ async function renderConversations(n,{conversationId,returnApplicationId,applica
    selected=a.application_id;
    for(const [id,control] of buttons)control.setAttribute('aria-pressed',String(id===selected));
    openChat(chat,a,drafts,returnToThreads,value=>{
-    if(epoch!==renderEpoch||selected!==a.application_id||a.unread_alerts===value)return;
-    a.unread_alerts=value;
+    if(epoch!==renderEpoch||selected!==a.application_id)return;
+    const current=items.find(item=>item.application_id===selected);
+    if(!current||current.unread_alerts===value)return;
+    revision++;
+    current.unread_alerts=value;
     const focused=[...buttons].find(([,node])=>node===document.activeElement);
     draw(offsetNow);
     if(focused)(buttons.get(focused[0])||filter).focus();
@@ -2200,8 +2203,64 @@ async function renderConversations(n,{conversationId,returnApplicationId,applica
    }
    buttons.set(a.application_id,control);list.append(control);
   }
-  if(!matches.length)list.append(el('p',{class:'hint',text:onlyAlerts?'Aucune alerte non lue pour ces échanges.':'Aucune conversation ne correspond à cette recherche.'}));
+  if(!items.length)list.append(empty('Pas encore de conversation.','La messagerie devient disponible après sélection et activation des droits de test du professionnel.'));
+  else if(!matches.length)list.append(el('p',{class:'hint',text:onlyAlerts?'Aucune alerte non lue pour ces échanges.':'Aucune conversation ne correspond à cette recherche.'}));
  }
+ const owner=appState.user,session=appState.csrf;
+ let syncing=false;
+ const live=()=>epoch===renderEpoch&&owner===appState.user&&session===appState.csrf;
+ async function sync(manual=false){
+  if(!live()||syncing||(!manual&&document.hidden))return;
+  if(navigator.onLine===false){
+   syncStatus.hidden=false;syncStatus.textContent='Hors connexion. Les échanges seront actualisés au retour du réseau.';return;
+  }
+  syncing=true;reload.disabled=true;
+  const started=revision;
+  try{
+   const data=await api('/conversations',{threadAlerts:true});
+   if(!live())return;
+   if(!Array.isArray(data.items))throw Error();
+   const fresh=data.items;
+   // An open thread can have received a newer count while the list was in flight.
+   const active=fresh.find(item=>item.application_id===selected);
+   if(active&&started!==revision){
+    const previous=items.find(item=>item.application_id===selected);
+    if(previous)active.unread_alerts=previous.unread_alerts;
+   }
+   if(selected!==null&&(!active||active.subscription_active===0||active.linked_profile_id&&!active.linked_active)){
+    ++chatEpoch;clearInterval(chatTimer);chatTimer=null;
+    selected=null;chat.refreshThread=null;
+    clear(chat).append(el('p',{class:'status-note',role:'status',text:'Cet échange n’est plus disponible. Choisissez une autre conversation.'}));
+   }
+   if(JSON.stringify(items)!==JSON.stringify(fresh)){
+    const focus=[...buttons].find(([,node])=>node===document.activeElement);
+    const pageFocus=sidebar.querySelector('nav')?.contains(document.activeElement);
+    items=fresh;
+    draw(offsetNow);
+    if(focus)(buttons.get(focus[0])||filter).focus();
+    else if(pageFocus)count.focus();
+   }
+   syncStatus.hidden=!manual;
+   syncStatus.textContent=manual?'Liste des échanges actualisée.':'';
+   if(manual)chat.refreshThread?.();
+  }catch(error){
+   if(!live()||error.stale)return;
+   syncStatus.hidden=false;
+   syncStatus.textContent='Actualisation impossible. La liste précédente reste affichée. Réessayez.';
+  }finally{syncing=false;reload.disabled=false}
+ }
+ function resume(){
+  if(!live()||document.hidden||navigator.onLine===false)return;
+  sync();chat.refreshThread?.();
+ }
+ const timer=setInterval(()=>sync(),30000);
+ document.addEventListener('visibilitychange',resume);
+ window.addEventListener('online',resume);
+ stopInboxSync=()=>{
+  clearInterval(timer);
+  document.removeEventListener('visibilitychange',resume);
+  window.removeEventListener('online',resume);
+ };
  filter.addEventListener('input',draw);draw(requested?items.indexOf(requested):0);
  if(requested)select(requested);
 }
@@ -2536,6 +2595,7 @@ async function openChat(n,a,drafts=new Map(),returnToThreads=null,onAlerts=null)
      if(valid()){sending=false;updateSend()}
     }
   });
+  n.refreshThread=()=>{if(valid()&&!blocked&&!busy)refresh()};
   await refresh();
 }
 function report(kind,id){const f=el('form',{},field('Que se passe-t-il ?','reason','textarea',{minlength:10,maxlength:1000,placeholder:'Décrivez le problème pour aider la modération.'}),el('button',{type:'submit',class:'primary',text:'Envoyer mon signalement'}));f.addEventListener('submit',async e=>{e.preventDefault();const r=await action(()=>api('/v4/reports',{method:'POST',body:{kind,target_id:id,reason:formValue(f).reason}}),'Signalement enregistré. Suivez sa réponse dans Assistance.');if(r)$('#dialog').close()});showDialog('Signaler un problème',f)}
@@ -4100,6 +4160,7 @@ $('#dialog-close').addEventListener('click',()=>$('#dialog').close());
 $('#release-notes').addEventListener('click',()=>{
  const details=el('div',{class:'release-notes-dialog'},
   el('p',{text:'Mise à jour du 30 décembre 2026 · Bêta privée'}),
+  el('p',{text:'La liste des échanges se met à jour toutes les 30 secondes lorsque Messages est visible et au retour de la connexion. Le bouton « Actualiser les échanges » permet de vérifier plus tôt.'}),
   el('p',{text:'Dans Messages, filtrez les échanges avec des alertes non lues. Vous pouvez marquer les alertes du fil ouvert comme lues sans modifier celles des autres conversations.'}),
   el('p',{text:'Si vous envoyez un message pendant le chargement de la conversation, le fil se met à jour dès la fin de la lecture en cours. Votre message est envoyé une seule fois.'}),
   el('p',{text:'Dans un échange, « Écrire un message » rejoint la zone de saisie. « Retour aux échanges » retrouve la liste sans effacer votre texte tant que la messagerie reste ouverte.'}),

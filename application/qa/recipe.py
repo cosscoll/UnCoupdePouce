@@ -26,6 +26,8 @@ def fixture(app, base):
             credentials = dict(email=name.lower()+'@ucp-lab.example', password=secrets.token_urlsafe(24)+'Aa9!')
             client.post('/api/register',json=dict(credentials, name=name, role=role)).raise_for_status()
             login = client.post('/api/login',json=credentials).raise_for_status().json()
+            if name == 'Camille':
+                second_credentials = credentials
             if role == 'professional':
                 client.post('/api/profile', headers={'x-ucp-csrf':login['csrf']},
                             json=dict(trade='plomberie',town='Toulouse',siren='123456782')).raise_for_status()
@@ -51,7 +53,7 @@ def fixture(app, base):
                               (aid,pid if j%2 else rid,'Message de recette '+str(j),stamp))
                 last = aid
         c.commit()
-    return {key:value[1] for key,value in actors.items()}, last
+    return {key:value[1] for key,value in actors.items()}, last, second_credentials
 
 
 def exercise(base, tokens, aid):
@@ -181,7 +183,7 @@ def exercise_writes(app, base, tokens, aid):
         p95_ms=round(sorted(timings)[18], 1))))
 
 
-def exercise_mixed(app, base, tokens):
+def exercise_mixed(app, base, tokens, second_credentials):
     """Three real HTTP readers and three writers, with deterministic page boundaries."""
     with app.connect() as c:
         threads = [row[0] for row in c.execute(
@@ -314,6 +316,33 @@ def exercise_mixed(app, base, tokens):
         print('R27 alerts', json.dumps(dict(marked=result['count'], remaining=result['alerts']['count'],
                                              unchanged_threads=[before[right], before[other]], retry=0)))
 
+        # Two independent cookies and CSRF tokens, one account. Never persist credentials.
+        with httpx.Client(base_url=base, trust_env=False) as second:
+            login = second.post('/api/login', json=second_credentials).raise_for_status().json()
+            assert login['user_id'] == users['Camille']
+            assert second.cookies['ucp_lab_sid'] != tokens['Camille']
+            assert login['csrf'] != headers['Camille']['x-ucp-csrf']
+
+            def second_inbox():
+                data = second.get('/api/conversations', headers={
+                    'X-UCP-Thread-Alerts': '1'}).raise_for_status().json()
+                return {t['application_id']: t['unread_alerts'] for t in data['items']}
+
+            assert second_inbox() == inbox('Camille')
+            last = result['alerts']['through_id']
+            assert second.post(mark, params={'through_id': last}, headers={
+                'x-ucp-csrf': headers['Camille']['x-ucp-csrf']}).status_code == 403
+            assert inbox('Camille')[left] == 1
+            reply = second.post(mark, params={'through_id': last}, headers={
+                'x-ucp-csrf': login['csrf']}).raise_for_status().json()
+            assert reply['count'] == 1 and reply['alerts']['count'] == 0
+            assert inbox('Camille') == second_inbox() == {**before, left: 0}
+            assert second.post('/api/logout', headers={'x-ucp-csrf': login['csrf']}).is_success
+            assert second.get('/api/session').status_code == 401
+            assert inbox('Camille')[left] == 0 and inbox('Atelier') == peer
+            print('R27 sessions', json.dumps(dict(sessions=2, before=1, after=0,
+                                                  cross_csrf=403, first_session_active=True)))
+
     assert len({mid for group in sent.values() for mid in group}) == 30
 
     def metrics(values):
@@ -356,14 +385,14 @@ def main():
             health=httpx.get(base+'/api/health',trust_env=False).raise_for_status().json()
             assert health['storage']==('postgresql' if args.postgres else 'sqlite')
             print('Storage',health['storage'])
-            tokens,aid=fixture(app,base)
+            tokens,aid,second_credentials=fixture(app,base)
             exercise(base,tokens,aid)
             if args.browser:
                 from keyboard import check, check_native_zoom
                 check(base,tokens)
                 check_native_zoom(base,tokens)
             exercise_writes(app, base, tokens, aid)
-            exercise_mixed(app, base, tokens)
+            exercise_mixed(app, base, tokens, second_credentials)
         finally:
             server.should_exit=True
             thread.join(10)

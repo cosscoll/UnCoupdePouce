@@ -2317,8 +2317,8 @@ test('beta feedback preserves form contents after a server error',async()=>{
 
 test('UX release: clearly labelled 2026-12-30 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
- assert.match(html,/Alertes par échange · 30 décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-chat-alerts-20261230'));
+ assert.match(html,/Échanges synchronisés · 30 décembre 2026/);
+ assert.ok(html.includes('/assets/app.js?v=ucp-chat-list-20261230'));
  assert.ok(html.includes('/assets/style.css?v=ucp-chat-nav-20261221'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
@@ -3914,5 +3914,66 @@ test('personal chat alerts filter the list without acknowledging an open thread 
   filter.click();assert.equal(choices().length,3);
   assert.equal(choices()[0].getAttribute('aria-pressed'),'true');
   assert.equal(x.calls.filter(c=>c.method==='POST').length,2);
+ }finally{x.close()}
+});
+
+test('conversation list refresh preserves draft and search, pauses when hidden and closes a removed thread',async()=>{
+ let listPoll,hidden=false,round=0,stopped=false;
+ const alice={application_id:12,title:'Cuisine',peer:'Alice',subscription_active:1,unread_alerts:0};
+ const louis={application_id:13,title:'Toiture',peer:'Louis',subscription_active:1,unread_alerts:1};
+ const x=await boot({
+  '/api/conversations':()=>({items:[[alice],[louis,alice],[louis]][Math.min(round++,2)]}),
+  '/api/conversations/12/messages?limit=40':{items:[{id:15,body:'Rendez-vous',sender_id:2,created_at:'2026-12-30T10:00:00Z'}]},
+  '/api/conversations/12/messages?limit=40&after_id=15':{items:[]}
+ },w=>{
+  Object.defineProperty(w.document,'hidden',{get:()=>hidden});
+  w.setInterval=(fn,ms)=>{if(ms===30000)listPoll=fn;return ms};
+  w.clearInterval=id=>{if(id===30000)stopped=true};
+ },'http://localhost:8765/particulier#conversations');
+ try{
+  const w=x.w,d=w.document;
+  d.querySelector('.conversation-choice').click();await tick();
+  input(w,'.chat textarea','À garder');
+  input(w,'.conversation-search-label input','cui');
+  hidden=true;await listPoll();assert.equal(round,1);
+  hidden=false;d.dispatchEvent(new w.Event('visibilitychange'));await tick();
+  assert.equal(round,2);
+  assert.equal(d.querySelector('.chat textarea').value,'À garder');
+  assert.equal(d.querySelector('.conversation-search-label input').value,'cui');
+  assert.equal(d.querySelectorAll('.conversation-choice').length,1);
+  input(w,'.conversation-search-label input','');
+  assert.equal(d.querySelectorAll('.conversation-choice').length,2);
+  assert.match(d.querySelector('.conversation-choice').textContent,/Toiture.*1 alerte/);
+  assert.equal(d.querySelector('[aria-pressed=true].conversation-choice').textContent.includes('Cuisine'),true);
+  await listPoll();
+  assert.equal(d.querySelector('.chat textarea'),null);
+  assert.doesNotMatch(d.querySelector('.chat').textContent,/Rendez-vous/);
+  assert.equal(x.calls.filter(c=>c.method==='POST').length,0);
+  await w.go('projects');
+  assert.equal(stopped,true);
+  w.dispatchEvent(new w.Event('online'));await tick();
+  assert.equal(round,3);
+ }finally{x.close()}
+});
+
+test('first conversation appears on reconnect and a failed reload retains the list',async()=>{
+ let count=0;
+ const x=await boot({'/api/conversations':()=>{
+   if(++count===1)return {items:[]};
+   if(count===3)throw Error('offline');
+   return {items:[{application_id:10,title:'Peinture',peer:'Lou'}]};
+ }},w=>Object.defineProperty(w.document,'hidden',{value:false}),'http://localhost:8765/particulier#conversations');
+ try{
+  const w=x.w,d=w.document;
+  assert.match(d.querySelector('.conversation-list').textContent,/Pas encore de conversation/);
+  w.dispatchEvent(new w.Event('online'));await tick();
+  assert.match(d.querySelector('.conversation-choice').textContent,/Peinture/);
+  const refresh=savedButton(w,'Actualiser les échanges','.conversation-list');
+  refresh.click();await tick();
+  assert.equal(refresh.disabled,false);
+  assert.match(d.querySelector('.conversation-list').textContent,/Actualisation impossible/);
+  assert.match(d.querySelector('.conversation-choice').textContent,/Peinture/);
+  refresh.click();await tick();
+  assert.match(d.querySelector('.conversation-list').textContent,/Liste des échanges actualisée/);
  }finally{x.close()}
 });
