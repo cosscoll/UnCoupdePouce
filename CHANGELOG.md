@@ -1,5 +1,14 @@
 # UCP · Journal des modifications
 
+## 30 décembre 2026 — Alertes personnelles par échange
+
+[Version 599d3e3](https://github.com/cosscoll/UnCoupdePouce/commit/599d3e39131176aace4f666e49f129efecef796a) · [Suite générale](https://github.com/cosscoll/UnCoupdePouce/actions/runs/52789116526) · [Recette PostgreSQL et Chromium](https://github.com/cosscoll/UnCoupdePouce/actions/runs/52789116596)
+
+- Dans Messages, le filtre des alertes non lues se combine avec la recherche. Le compteur concerne les notifications internes de nouveaux messages du compte connecté. L’ouverture du fil ne marque rien comme lu.
+- Le bouton du fil applique le changement jusqu’au dernier repère fourni. Une alerte arrivée entre le relevé et le clic reste non lue. Un second clic sur le même relevé ne modifie rien. Aucun accusé de lecture envoyé à l’autre participant.
+- Contrôles sur SQLite et PostgreSQL 16 avec trois conversations. Cinq alertes traitées, une nouvelle conservée, deux autres fils inchangés. Vérification des totaux, des droits et du jeton CSRF.
+- 458 tests Python et 296 tests Node réussis. La liste complète est rechargée à l’ouverture de Messages. Seul le fil actif actualise ensuite son compteur. Voir le chapitre 17.15 du cahier des charges.
+
 ## 29 décembre 2026 — R27 · Lecture et envoi en parallèle
 
 [Version 2cf7a62](https://github.com/cosscoll/UnCoupdePouce/commit/2cf7a624a03cb9cb2e3a3b43d2453b711409dc87) · [Suite générale](https://github.com/cosscoll/UnCoupdePouce/actions/runs/52493883184) · [Recette PostgreSQL et Chromium](https://github.com/cosscoll/UnCoupdePouce/actions/runs/52493883298)
