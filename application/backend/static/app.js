@@ -23,6 +23,7 @@ async function api(path,o={}){
  const actor=appState.user,session=appState.csrf,method=o.method||'GET';
  const headers={Accept:'application/json'};
  if(o.draftHome)headers['X-UCP-Drafts']='home';
+ if(o.threadAlerts)headers['X-UCP-Thread-Alerts']='1';
  if(o.inboxHome)headers['X-UCP-Inbox']='home';
  if(o.projectMode)headers['X-UCP-Projects']=o.projectMode;
  if(method!=='GET')headers['x-ucp-csrf']=session||'';
@@ -2115,7 +2116,7 @@ async function renderConversations(n,{conversationId,returnApplicationId,applica
  }
  const epoch=renderEpoch;
  n.append(heading('Vos échanges, au même endroit.','Les conversations sont privées et liées à une candidature sélectionnée. Le serveur vérifie les droits à chaque ouverture et à chaque envoi.'));
- const items=(await api('/conversations')).items;
+ const items=(await api('/conversations',{threadAlerts:true})).items;
  if(epoch!==renderEpoch)return;
  // Match only conversations listed for the current account, even when a notice carries an older ID.
  const requested=items.find(a=>a.application_id===conversationId);
@@ -2127,8 +2128,16 @@ async function renderConversations(n,{conversationId,returnApplicationId,applica
  const filter=el('input',{type:'search',placeholder:'Rechercher un projet ou un interlocuteur…','aria-label':'Rechercher dans mes conversations',maxlength:120});
  const list=el('div',{class:'conversation-list-items',role:'group','aria-label':'Sélectionner une conversation'});
  const count=el('p',{class:'small muted',role:'status','aria-live':'polite'});
- const sidebar=el('aside',{class:'conversation-list'},el('label',{class:'conversation-search-label'},'Mes conversations',filter),count,list,
-  el('p',{class:'hint',text:'Aucun accusé de lecture ni compteur de messages non lus n’est simulé.'}));
+ let onlyAlerts=false,offsetNow=0;
+ const toggleAlerts=button('Avec alertes non lues',()=>{
+  onlyAlerts=!onlyAlerts;
+  toggleAlerts.setAttribute('aria-pressed',String(onlyAlerts));
+  toggleAlerts.textContent=onlyAlerts?'Afficher tous les échanges':'Avec alertes non lues';
+  draw();
+ },'outline');
+ toggleAlerts.setAttribute('aria-pressed','false');
+ const sidebar=el('aside',{class:'conversation-list'},el('label',{class:'conversation-search-label'},'Mes conversations',filter),toggleAlerts,count,list,
+  el('p',{class:'hint',text:'Les alertes sont personnelles. Aucun accusé de lecture n’est envoyé à votre interlocuteur.'}));
  const chat=el('section',{class:'chat','aria-label':'Conversation choisie'},el('p',{text:'Choisissez un échange pour retrouver les messages.'}));
  n.append(el('div',{class:'messages'},sidebar,chat));
  let selected=null;
@@ -2143,7 +2152,13 @@ async function renderConversations(n,{conversationId,returnApplicationId,applica
   if(selected!==a.application_id){
    selected=a.application_id;
    for(const [id,control] of buttons)control.setAttribute('aria-pressed',String(id===selected));
-   openChat(chat,a,drafts,returnToThreads);
+   openChat(chat,a,drafts,returnToThreads,value=>{
+    if(epoch!==renderEpoch||selected!==a.application_id||a.unread_alerts===value)return;
+    a.unread_alerts=value;
+    const focused=[...buttons].find(([,node])=>node===document.activeElement);
+    draw(offsetNow);
+    if(focused)(buttons.get(focused[0])||filter).focus();
+   });
   }
   if(chat.isConnected)chat.querySelector('h3').focus();
  }
@@ -2151,7 +2166,8 @@ async function renderConversations(n,{conversationId,returnApplicationId,applica
  function draw(offset=0){
   if(!Number.isInteger(offset))offset=0;
   const q=normalize(filter.value.trim());
-  const matches=items.filter(a=>normalize([a.title,a.peer,a.linked_artisan_alias].filter(Boolean).join(' ')).includes(q));
+  offsetNow=offset;
+  const matches=items.filter(a=>(!onlyAlerts||a.unread_alerts>0)&&normalize([a.title,a.peer,a.linked_artisan_alias].filter(Boolean).join(' ')).includes(q));
   clear(list);buttons.clear();
   count.textContent=matches.length+(matches.length===1?' conversation sur ':' conversations sur ')+items.length;
   for(const a of pageThreads(matches,offset,draw)){
@@ -2165,6 +2181,11 @@ async function renderConversations(n,{conversationId,returnApplicationId,applica
    }
    const lock=a.linked_profile_id&&!a.linked_active?'Profil artisan inactif':
     a.subscription_active!=null&&!a.subscription_active?'Accès de test inactif':'';
+   if(!lock&&a.unread_alerts>0){
+    const label=a.unread_alerts===1?'1 alerte non lue':a.unread_alerts+' alertes non lues';
+    control.append(el('span',{class:'chip violet',text:label}));
+    control.setAttribute('aria-label',control.getAttribute('aria-label')+' · '+label);
+   }
    if(!lock&&a.last_message_at){
     const stamp=new Date(a.last_message_at);
     if(!Number.isNaN(stamp.getTime())){
@@ -2179,7 +2200,7 @@ async function renderConversations(n,{conversationId,returnApplicationId,applica
    }
    buttons.set(a.application_id,control);list.append(control);
   }
-  if(!matches.length)list.append(el('p',{class:'hint',text:'Aucune conversation ne correspond à cette recherche.'}));
+  if(!matches.length)list.append(el('p',{class:'hint',text:onlyAlerts?'Aucune alerte non lue pour ces échanges.':'Aucune conversation ne correspond à cette recherche.'}));
  }
  filter.addEventListener('input',draw);draw(requested?items.indexOf(requested):0);
  if(requested)select(requested);
@@ -2216,7 +2237,7 @@ function privatePhotoControl(message,path,moderation=false){
  return box;
 }
 
-async function openChat(n,a,drafts=new Map(),returnToThreads=null){
+async function openChat(n,a,drafts=new Map(),returnToThreads=null,onAlerts=null){
   const epoch=++chatEpoch;clearInterval(chatTimer);chatTimer=null;clear(n);
   const actor=appState.user,session=appState.csrf;
   const valid=()=>epoch===chatEpoch&&actor===appState.user&&session===appState.csrf;
@@ -2229,6 +2250,37 @@ async function openChat(n,a,drafts=new Map(),returnToThreads=null){
   const shortcuts=el('div',{class:'thread-shortcuts',role:'group','aria-label':'Navigation dans l’échange'},
    returnToThreads?button('Retour aux échanges',returnToThreads,'outline'):null,reply);
   n.append(shortcuts);
+  let snapshot=null,marking=false,alertRevision=0;
+  const noticeStatus=el('span',{class:'small',role:'status'});
+  const markAlerts=button('Marquer les alertes comme lues',async()=>{
+   if(!valid()||blocked||marking||acting||!snapshot?.through_id)return;
+   const through=snapshot.through_id;
+   marking=true;markAlerts.disabled=true;alertRevision++;
+   try{
+    const result=await action(()=>api('/conversations/'+a.application_id+'/notifications/read?through_id='+through,{method:'POST'}));
+    if(!valid()||!result)return;
+    if(!blocked)showAlerts(result.alerts);
+    foregroundNotices.badge(result.unread);
+    noticeStatus.textContent=result.alerts.count?'De nouvelles alertes restent à lire.':'Alertes de cet échange lues.';
+    if(markAlerts.hidden)reply.focus();
+   }finally{
+    marking=false;alertRevision++;
+    markAlerts.disabled=blocked;
+   }
+  },'outline');
+  markAlerts.hidden=true;
+  n.append(el('div',{class:'row'},markAlerts,noticeStatus));
+  function showAlerts(data){
+   if(!data||!Number.isSafeInteger(data.count)||data.count<0)return;
+   snapshot=data;
+   markAlerts.hidden=!data.count||!Number.isSafeInteger(data.through_id);
+   markAlerts.disabled=blocked||marking;
+   if(!markAlerts.hidden){
+    markAlerts.textContent=data.count===1?'Marquer 1 alerte comme lue':'Marquer '+data.count+' alertes comme lues';
+    noticeStatus.textContent='';
+   }
+   onAlerts?.(data.count);
+  }
   if(Number.isSafeInteger(a.project_id)&&a.project_id>0){
    const openBrief=async()=>{
     const content=el('div',{},el('p',{role:'status',text:'Chargement du chantier…'}));
@@ -2423,12 +2475,17 @@ async function openChat(n,a,drafts=new Map(),returnToThreads=null){
    busy=true;retry.disabled=older.disabled=newer.disabled=true;
    const cursor=history?'&before_id='+before:latest?'&after_id='+latest:'';
    try{
-    const r=await api('/conversations/'+a.application_id+'/messages?limit=40'+cursor);
+    const revision=alertRevision;
+    const r=await api('/conversations/'+a.application_id+'/messages?limit=40'+cursor,{threadAlerts:!history});
     if(!valid())return;
     for(const id of r.hidden_photos||[]){
      if(Number.isSafeInteger(id))for(const box of document.querySelectorAll('[data-chat-photo="'+id+'"]'))box.hidePhoto?.();
     }
     blocked=false;status.hidden=true;retry.hidden=true;
+    if(!history&&!marking&&revision===alertRevision){
+     if(r.more_recent){snapshot=null;markAlerts.hidden=true}
+     else showAlerts(r.alerts);
+    }
     const atBottom=nearBottom();
     const first=!latest&&!history;
     if(first)clear(log);
@@ -2447,8 +2504,8 @@ async function openChat(n,a,drafts=new Map(),returnToThreads=null){
     if(history||first){before=r.next_before_id;older.hidden=!before}
     poll();
    }catch(e){
-    if(!valid())return;stop();blocked=true;
-    if(e.status===403||e.status===404){closeSearch?.();clear(log);before=latest=null;older.hidden=newer.hidden=jump.hidden=true;}
+    if(!valid())return;stop();blocked=true;markAlerts.disabled=true;
+    if(e.status===403||e.status===404){closeSearch?.();clear(log);before=latest=null;older.hidden=newer.hidden=jump.hidden=true;showAlerts({count:0});noticeStatus.textContent='';}
     status.textContent=e.message+' Votre saisie reste dans cette page. Aucun message n’est renvoyé automatiquement.';
     status.hidden=false;retry.hidden=false;
    }finally{
@@ -4042,7 +4099,8 @@ $('#dialog').addEventListener('close',()=>{if($('#dialog').open)return;const pre
 $('#dialog-close').addEventListener('click',()=>$('#dialog').close());
 $('#release-notes').addEventListener('click',()=>{
  const details=el('div',{class:'release-notes-dialog'},
-  el('p',{text:'Mise à jour du 29 décembre 2026 · Bêta privée'}),
+  el('p',{text:'Mise à jour du 30 décembre 2026 · Bêta privée'}),
+  el('p',{text:'Dans Messages, filtrez les échanges avec des alertes non lues. Vous pouvez marquer les alertes du fil ouvert comme lues sans modifier celles des autres conversations.'}),
   el('p',{text:'Si vous envoyez un message pendant le chargement de la conversation, le fil se met à jour dès la fin de la lecture en cours. Votre message est envoyé une seule fois.'}),
   el('p',{text:'Dans un échange, « Écrire un message » rejoint la zone de saisie. « Retour aux échanges » retrouve la liste sans effacer votre texte tant que la messagerie reste ouverte.'}),
   el('p',{text:'Au clavier, activez « Aller au contenu » pour rejoindre le titre de la rubrique en cours sans quitter votre formulaire. Échap referme le menu mobile.'}),
@@ -4100,7 +4158,7 @@ $('#release-notes').addEventListener('click',()=>{
    el('li',{text:'Annonce de chantier : renseignez une surface, une longueur, une largeur ou une hauteur dans l’étape « Les détails ». Ces mesures facultatives sont enregistrées avec le brouillon, visibles dans le projet et modifiables avant sélection.'})
   ),
   ),
-  el('p',{class:'small muted',text:'Version 2026.12.29. Les modifications concernent les espaces connectés. Une partie des informations est accessible après ouverture des sections repliables.'})
+  el('p',{class:'small muted',text:'Version 2026.12.30. Les modifications concernent les espaces connectés. Une partie des informations est accessible après ouverture des sections repliables.'})
  );
  showDialog('Les nouveautés UX/UI d’UCP',details);
 });

@@ -268,6 +268,52 @@ def exercise_mixed(app, base, tokens):
                 for index, row in enumerate(page['items'][10:]):
                     assert row['body'] == f'Fil {aid} tour {index}'
                     assert row['sender_id'] == users[actors[index % 2]]
+        def inbox(actor):
+            result = client.get('/api/conversations', headers={
+                **headers[actor], 'X-UCP-Thread-Alerts': '1'}).raise_for_status().json()
+            return {t['application_id']: t['unread_alerts'] for t in result['items']}
+
+        def alerts(actor, aid):
+            return client.get(endpoint(aid), params={'limit': 40}, headers={
+                **headers[actor], 'X-UCP-Thread-Alerts': '1'}).raise_for_status().json()['alerts']
+
+        left, right, other = threads
+        before = inbox('Camille')
+        assert [before[t] for t in threads] == [5, 5, 5]
+        snapshot = alerts('Camille', left)
+        assert snapshot['count'] == 5 and inbox('Camille') == before
+        mark = f'/api/conversations/{left}/notifications/read'
+        boundary = {'through_id': snapshot['through_id']}
+        def mark_as(actor, params):
+            return client.post(mark, params=params, headers=headers[actor])
+
+        assert mark_as('Camille', {}).status_code == 422
+        assert mark_as('Camille', {'through_id': alerts('Camille', right)['through_id']}).status_code == 404
+        assert mark_as('Atelier', boundary).status_code == 404
+        assert client.post(mark, params=boundary,
+                           headers={'Cookie': headers['Camille']['Cookie']}).status_code == 403
+        guest = {'Cookie': 'ucp_lab_sid=' + tokens['Autre']}
+        guest['x-ucp-csrf'] = client.get('/api/session', headers=guest).raise_for_status().json()['csrf']
+        assert client.post(mark, params=boundary, headers=guest).status_code in (403, 404)
+        assert inbox('Camille') == before
+
+        client.post(endpoint(left), headers={**headers['Atelier'], 'Idempotency-Key': 'late_thread_notice'},
+                    json={'body': 'Envoi après la dernière lecture'}).raise_for_status()
+        assert inbox('Camille')[left] == 6
+        counts = client.get('/api/notifications?topic=messages', headers=headers['Camille']).json()
+        result = mark_as('Camille', boundary).raise_for_status().json()
+        assert result['count'] == 5 and result['alerts']['count'] == 1
+        assert result['alerts']['through_id'] > boundary['through_id']
+        assert result['unread'] == counts['unread'] - 5
+        assert result['topic_unread'] == counts['topic_unread'] - 5
+        assert mark_as('Camille', boundary).raise_for_status().json()['count'] == 0
+        assert inbox('Camille') == {**before, left: 1}
+        peer = inbox('Atelier')
+        assert [peer[t] for t in threads] == [5, 5, 5]
+        assert alerts('Camille', left) == result['alerts']
+        print('R27 alerts', json.dumps(dict(marked=result['count'], remaining=result['alerts']['count'],
+                                             unchanged_threads=[before[right], before[other]], retry=0)))
+
     assert len({mid for group in sent.values() for mid in group}) == 30
 
     def metrics(values):

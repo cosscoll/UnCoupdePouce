@@ -2315,10 +2315,10 @@ test('beta feedback preserves form contents after a server error',async()=>{
  }finally{x.close()}
 });
 
-test('UX release: clearly labelled 2026-12-29 version and versioned static assets are present',async()=>{
+test('UX release: clearly labelled 2026-12-30 version and versioned static assets are present',async()=>{
  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
- assert.match(html,/Messagerie · 29 décembre 2026/);
- assert.ok(html.includes('/assets/app.js?v=ucp-chat-sync-20261229-2'));
+ assert.match(html,/Alertes par échange · 30 décembre 2026/);
+ assert.ok(html.includes('/assets/app.js?v=ucp-chat-alerts-20261230'));
  assert.ok(html.includes('/assets/style.css?v=ucp-chat-nav-20261221'));
  for(const name of ['analytics.js','local-ai.js','assistant-ai.js','pwa.js']){
   assert.ok(html.includes('/assets/'+name+'?v=ucp-admin-beta-20261106'),name+' should be release-versioned');
@@ -2339,7 +2339,7 @@ test('UX release: clearly labelled 2026-12-29 version and versioned static asset
   assert.match(x.w.document.querySelector('#dialog').textContent,/toucher extérieur/);
   assert.match(x.w.document.querySelector('#dialog').textContent,/681 à 960 pixels/);
   assert.match(x.w.document.querySelector('#dialog').textContent,/Bêta privée : un guide de parcours/);
-  assert.match(x.w.document.querySelector('#dialog').textContent,/2026\.12\.29/);
+  assert.match(x.w.document.querySelector('#dialog').textContent,/2026\.12\.30/);
  }finally{x.close()}
 });
 
@@ -3881,3 +3881,38 @@ for(const history of [false,true]){
   }finally{x.dom.window.close()}
  });
 }
+
+test('personal chat alerts filter the list without acknowledging an open thread and retain late arrivals',async()=>{
+ const path='/api/conversations/12', route=path+'/messages?limit=40';
+ const x=await boot({
+  '/api/conversations':{items:[
+   {application_id:12,title:'Cuisine',peer:'Alice',unread_alerts:2},
+   {application_id:13,title:'Toiture',peer:'Louis',unread_alerts:0},
+   {application_id:14,title:'Bain',peer:'Louise',unread_alerts:1}
+  ]},
+  [route]:{items:[],alerts:{count:2,through_id:71}},
+  ['POST '+path+'/notifications/read?through_id=71']:{count:2,unread:2,alerts:{count:1,through_id:73}},
+  ['POST '+path+'/notifications/read?through_id=73']:{count:1,unread:1,alerts:{count:0,through_id:null}}
+ },null,'http://localhost:8765/particulier#conversations');
+ try{
+  const w=x.w,d=w.document,choices=()=>[...d.querySelectorAll('.conversation-choice')];
+  assert.equal(choices().length,3);
+  assert.match(choices()[0].getAttribute('aria-label'),/2 alertes non lues/);
+  const filter=savedButton(w,'Avec alertes non lues','.conversation-list');
+  filter.click();
+  assert.equal(choices().length,2);
+  choices()[0].click();await tick();
+  assert.equal(x.calls.filter(c=>c.method==='POST').length,0);
+  assert.equal(x.calls.find(c=>c.url===route).headers['X-UCP-Thread-Alerts'],'1');
+  input(w,'.chat textarea','À conserver');
+  savedButton(w,'Marquer 2 alertes comme lues','.chat').click();await tick();
+  assert.match(choices()[0].textContent,/1 alerte non lue/);
+  assert.match(d.querySelector('.chat').textContent,/nouvelles alertes/);
+  savedButton(w,'Marquer 1 alerte comme lue','.chat').click();await tick();
+  assert.equal(choices().length,1);assert.match(choices()[0].textContent,/Bain/);
+  assert.equal(d.querySelector('.chat textarea').value,'À conserver');
+  filter.click();assert.equal(choices().length,3);
+  assert.equal(choices()[0].getAttribute('aria-pressed'),'true');
+  assert.equal(x.calls.filter(c=>c.method==='POST').length,2);
+ }finally{x.close()}
+});

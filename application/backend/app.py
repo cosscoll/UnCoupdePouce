@@ -1693,8 +1693,33 @@ def accept(application_id:int,user=Depends(require('requester'))):
         c.execute('COMMIT')
     return {'ok':True,'status':'accepted','chat_requires_active_subscription':True}
 
+def thread_alerts(c, owner, aid):
+    row = c.execute("""SELECT COUNT(*) AS remaining, MAX(id) AS through_id
+        FROM notifications WHERE recipient_id=? AND event_type='new_message'
+        AND entity_id=? AND read_at IS NULL""", (owner, aid)).fetchone()
+    return {'count': row['remaining'], 'through_id': row['through_id']}
+
+
+@app.post('/api/conversations/{aid}/notifications/read')
+def read_thread_notifications(aid: Annotated[int, PathParam(gt=0, le=9223372036854775807)],
+                              through_id: Annotated[int, Query(gt=0, le=9223372036854775807)],
+                              user=Depends(get_user)):
+    with authenticated_db(user, write=True) as c:
+        check_conversation(c, aid, user['id'])
+        scope = "recipient_id=? AND event_type='new_message' AND entity_id=?"
+        args = (user['id'], aid, through_id)
+        # A retry may refer to a previously cleared alert, but never to another thread.
+        if not c.execute('SELECT 1 FROM notifications WHERE '+scope+' AND id=?', args).fetchone():
+            error(404, 'Notification introuvable')
+        changed = c.execute('UPDATE notifications SET read_at=? WHERE '+scope+
+                            ' AND id<=? AND read_at IS NULL', (now(), *args)).rowcount
+        return {'count': changed, 'alerts': thread_alerts(c, user['id'], aid),
+                **notification_counts(c, user['id'], 'messages')}
+
+
 @app.get('/api/conversations')
 def conversations(user=Depends(get_user),
+                  alerts:Annotated[str|None,Header(alias="X-UCP-Thread-Alerts")]=None,
                   summary:Annotated[Literal['home']|None,Header(alias='X-UCP-Inbox')]=None):
     with authenticated_db(user,write=False) as c:
         if user['role']=='requester':
@@ -1743,6 +1768,15 @@ def conversations(user=Depends(get_user),
                 'linked_active','linked_artisan_alias','project_id','last_message_at')
         visible=[restrict_public_fields({key:item[key] for key in fields},{'title':'Projet','peer':'Compte participant',
                   'linked_artisan_alias':'Profil artisan'}) for item in items]
+        if alerts == '1' and not summary:
+            # One grouped query for this account, no per-conversation round trips.
+            grouped = c.execute("""SELECT entity_id, COUNT(*) AS remaining FROM notifications
+                WHERE recipient_id=? AND event_type='new_message' AND read_at IS NULL
+                GROUP BY entity_id""", (user['id'],)).fetchall()
+            by_thread = {row['entity_id']: row['remaining'] for row in grouped}
+            for item in visible:
+                if item['subscription_active'] and (not item['linked_profile_id'] or item['linked_active']):
+                    item['unread_alerts'] = by_thread.get(item['application_id'], 0)
     return dict(counts,items=visible)
 
 def check_conversation(c,aid,uid,allow_locked=False,*,allow_project_suspension=False):
@@ -1765,6 +1799,7 @@ def check_conversation(c,aid,uid,allow_locked=False,*,allow_project_suspension=F
 
 @app.get('/api/conversations/{aid}/messages')
 def read_messages(aid:int,user=Depends(get_user),
+                  alerts:Annotated[str|None,Header(alias='X-UCP-Thread-Alerts')]=None,
                   limit:Annotated[int|None,Query(ge=1,le=100)]=None,
                   before_id:Annotated[int|None,Query(ge=1,le=9223372036854775807)]=None,
                   after_id:Annotated[int|None,Query(ge=1,le=9223372036854775807)]=None):
@@ -1787,7 +1822,10 @@ def read_messages(aid:int,user=Depends(get_user),
         page=rows[:size]
         if after_id is None:page.reverse()
         hidden=chat_photos.hidden_ids(c,aid) if after_id is not None else []
-        return {'items':chat_photos.decorate(c,page),**({'hidden_photos':hidden} if hidden else {}),
+        extra = {}
+        if alerts == '1' and before_id is None and (after_id is None or len(rows) <= size):
+            extra['alerts'] = thread_alerts(c, user['id'], aid)
+        return {**extra,'items':chat_photos.decorate(c,page),**({'hidden_photos':hidden} if hidden else {}),
                 'next_before_id':page[0]['id'] if after_id is None and len(rows)>size else None,
                 'more_recent':after_id is not None and len(rows)>size}
 
