@@ -2125,7 +2125,7 @@ async function renderConversations(n,{conversationId,returnApplicationId,applica
  if(conversationId&&!requested)n.append(el('p',{class:'status-note',role:'status',text:'Cet échange n’est plus accessible depuis votre compte.'}));
  const filter=el('input',{type:'search',placeholder:'Rechercher un projet ou un interlocuteur…','aria-label':'Rechercher dans mes conversations',maxlength:120});
  const list=el('div',{class:'conversation-list-items',role:'group','aria-label':'Sélectionner une conversation'});
- const count=el('p',{class:'small muted',role:'status','aria-live':'polite'});
+ const count=el('p',{class:'small muted conversation-count',role:'status','aria-live':'polite'});
  let onlyAlerts=false,offsetNow=0;
  const toggleAlerts=button('Avec alertes non lues',()=>{
   onlyAlerts=!onlyAlerts;
@@ -2136,7 +2136,7 @@ async function renderConversations(n,{conversationId,returnApplicationId,applica
  toggleAlerts.setAttribute('aria-pressed','false');
  const syncStatus=el('p',{class:'small muted',role:'status',hidden:true});
  const reload=button('Actualiser les échanges',()=>sync(true),'link');
- const sidebar=el('aside',{class:'conversation-list'},el('label',{class:'conversation-search-label'},'Mes conversations',filter),toggleAlerts,reload,syncStatus,count,list,
+ const sidebar=el('aside',{class:'conversation-list'},el('label',{class:'conversation-search-label'},'Mes conversations',filter),toggleAlerts,reload,count,syncStatus,list,
   el('p',{class:'hint',text:'Les alertes sont personnelles. Aucun accusé de lecture n’est envoyé à votre interlocuteur.'}));
  const chat=el('section',{class:'chat','aria-label':'Conversation choisie'},el('p',{text:'Choisissez un échange pour retrouver les messages.'}));
  n.append(el('div',{class:'messages'},sidebar,chat));

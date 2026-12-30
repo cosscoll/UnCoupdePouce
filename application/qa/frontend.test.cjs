@@ -48,7 +48,7 @@ test('F46 conversations can be searched locally and opened only on explicit sele
   assert.equal(x.calls.filter(c=>c.url.includes('/messages')).length,0,'chat history is not fetched before selection');
   input(x.w,'.conversation-search-label input','cuisine');
   assert.equal(d.querySelectorAll('.conversation-choice').length,1);
-  assert.match(d.querySelector('.conversation-list [role=status]').textContent,/1 conversation/);
+  assert.match(d.querySelector('.conversation-list .conversation-count[role=status]').textContent,/1 conversation/);
   const selected=d.querySelector('.conversation-choice');
   assert.match(selected.getAttribute('aria-label'),/Dernier message le .*2026/);
   selected.click();await tick();
